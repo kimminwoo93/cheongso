@@ -1,0 +1,8 @@
+[package]
+name = "cheongso-core"
+version = "0.1.0"
+description = "파일 정리 로직. Tauri와 UI에 의존하지 않는다."
+edition = "2024"
+publish = false
+
+[dependencies]

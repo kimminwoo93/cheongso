@@ -1,0 +1,29 @@
+[workspace]
+members = ["crates/core"]
+
+[package]
+name = "cheongso"
+version = "0.1.0"
+description = "디렉터리에 놓인 파일을 자동으로 정리하는 앱"
+edition = "2024"
+publish = false
+
+[lib]
+# Windows에서 bin과 lib 이름이 겹치지 않도록 `_lib` 접미사를 둔다.
+# https://github.com/rust-lang/cargo/issues/8519
+name = "cheongso_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+cheongso-core = { path = "crates/core" }
+tauri = { version = "2", features = [] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

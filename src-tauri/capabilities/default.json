@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "메인 창 권한. 파일 시스템 접근은 Rust 코어가 수행하므로 WebView에는 기본 권한만 준다.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
