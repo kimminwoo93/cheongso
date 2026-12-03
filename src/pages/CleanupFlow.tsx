@@ -10,11 +10,19 @@ import type {
   Plan,
   PlanEdit,
   Progress,
+  Removal,
   RunReport,
+  Task,
   UndoReport,
+  VersionGroup,
 } from "../api";
 import { isApiError } from "../api";
-import { formatBytes, formatCount, formatDate } from "../format";
+import {
+  formatBytes,
+  formatCount,
+  formatDate,
+  formatDateTime,
+} from "../format";
 import { describeError, ko } from "../i18n/ko";
 
 const t = ko.clean;
@@ -38,15 +46,159 @@ type Props = {
   onShowHistory: (runId: string) => void;
 };
 
+/** 중복 그룹과 버전 그룹을 같은 모양으로 그리기 위한 형태. */
+type GroupView = {
+  task: Task;
+  id: string;
+  included: boolean;
+  keep: string[];
+  title: string;
+  /** 체크박스의 접근성 이름. */
+  label: string;
+  warning: string | null;
+  notes: string[];
+  rows: {
+    path: string;
+    name: string;
+    size: number;
+    detail: string;
+    /** 제거될 때 옮겨 갈 이름. */
+    target: string | null;
+  }[];
+};
+
+/** 디렉터리 기준 상대 경로로 보여준다. */
+const relativeTo = (root: string) => (path: string) =>
+  path.startsWith(root) ? path.slice(root.length + 1) : path;
+
+function duplicateView(group: DuplicateGroup, root: string): GroupView {
+  const first =
+    group.files.find((f) => group.keep.includes(f.path)) ?? group.files[0];
+  const relative = relativeTo(root);
+  return {
+    task: "dedupe",
+    id: group.id,
+    included: group.included,
+    keep: group.keep,
+    title: t.groupTitle(
+      first.name,
+      formatCount(group.files.length - 1),
+      formatBytes(group.size),
+    ),
+    label: t.groupLabel(first.name),
+    warning: null,
+    notes: [],
+    rows: group.files.map((file) => ({
+      path: file.path,
+      name: relative(file.path),
+      size: file.size,
+      detail: formatDate(file.modifiedMs),
+      target: null,
+    })),
+  };
+}
+
+function versionView(
+  group: VersionGroup,
+  archives: boolean,
+  root: string,
+): GroupView {
+  const relative = relativeTo(root);
+  const name =
+    group.extension === null
+      ? group.baseName
+      : `${group.baseName} (.${group.extension})`;
+  const notes: string[] = [];
+  if (group.needsReview) {
+    // 이름으로 판단한 최신본과, 실제로 가장 나중에 수정된 파일.
+    const latest = group.files[group.files.length - 1];
+    const later = group.files.reduce((a, b) =>
+      b.modifiedMs > a.modifiedMs ? b : a,
+    );
+    notes.push(t.reviewHint(latest.name, later.name));
+  }
+  const kept = group.files.filter((f) => group.keep.includes(f.path));
+  if (group.included && kept.length === 1 && kept[0].strippedName !== null) {
+    notes.push(t.renameHint(kept[0].name, kept[0].strippedName));
+  }
+  return {
+    task: "versions",
+    id: group.id,
+    included: group.included,
+    keep: group.keep,
+    title: t.versionGroupTitle(name, formatCount(group.files.length)),
+    label: t.groupLabel(name),
+    warning: group.needsReview ? t.needsReview : null,
+    notes,
+    // 최신본을 맨 위에 둔다.
+    rows: [...group.files].reverse().map((file) => ({
+      path: file.path,
+      // 하위 폴더의 그룹은 어느 폴더인지 보이게 한다.
+      name: relative(file.path),
+      size: file.size,
+      detail: [
+        t.order(formatCount(file.order)),
+        t.modified(formatDateTime(file.modifiedMs)),
+        file.createdMs === null
+          ? null
+          : t.created(formatDateTime(file.createdMs)),
+        formatBytes(file.size),
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      target: archives ? file.archivedName : null,
+    })),
+  };
+}
+
+type TaskView = {
+  task: Task;
+  title: string;
+  removal: Removal;
+  groups: GroupView[];
+  empty: string;
+};
+
+function taskViews(directory: DirectoryPlan): TaskView[] {
+  const views: TaskView[] = [];
+  if (directory.dedupe) {
+    views.push({
+      task: "dedupe",
+      title: t.dedupeTitle,
+      removal: directory.dedupe.removal,
+      groups: directory.dedupe.groups.map((group) =>
+        duplicateView(group, directory.path),
+      ),
+      empty: t.nothing,
+    });
+  }
+  if (directory.versions) {
+    const archives = directory.versions.removal.kind === "archive";
+    views.push({
+      task: "versions",
+      title: t.versionsTitle,
+      removal: directory.versions.removal,
+      groups: directory.versions.groups.map((group) =>
+        versionView(group, archives, directory.path),
+      ),
+      empty: t.nothingVersions,
+    });
+  }
+  return views;
+}
+
+/** 그룹에서 제거될 파일. */
+const removedRows = (group: GroupView) =>
+  group.rows.filter((row) => !group.keep.includes(row.path));
+
 /** 실행하면 제거될 파일. 포함된 디렉터리·그룹에서 남기지 않는 파일이다. */
 function removals(plan: Plan) {
   return plan.directories
     .filter((directory) => directory.included && directory.skipped === null)
-    .flatMap((directory) => directory.dedupe?.groups ?? [])
+    .flatMap(taskViews)
+    .flatMap((view) => view.groups)
     .filter((group) => group.included)
-    .flatMap((group) =>
-      group.files.filter((f) => !group.keep.includes(f.path)),
-    );
+    .flatMap(removedRows);
 }
 
 export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
@@ -229,8 +381,8 @@ function Preview(props: {
   const { plan } = props;
   const targets = removals(plan);
   const bytes = targets.reduce((sum, file) => sum + file.size, 0);
-  const hasGroups = plan.directories.some(
-    (directory) => (directory.dedupe?.groups.length ?? 0) > 0,
+  const hasGroups = plan.directories.some((directory) =>
+    taskViews(directory).some((view) => view.groups.length > 0),
   );
 
   return (
@@ -277,19 +429,7 @@ function DirectorySection(props: {
   onEdit: (edit: PlanEdit) => void;
 }) {
   const { directory, onEdit } = props;
-  const [shown, setShown] = useState(GROUP_PAGE);
   const { directoryId } = directory;
-  const groups = directory.dedupe?.groups ?? [];
-  const active = groups.filter((group) => group.included);
-  const count = active.reduce(
-    (sum, group) => sum + group.files.length - group.keep.length,
-    0,
-  );
-  const bytes = active.reduce(
-    (sum, group) => sum + group.size * (group.files.length - group.keep.length),
-    0,
-  );
-  const removal = directory.dedupe?.removal;
 
   return (
     <section className="plan-directory">
@@ -313,45 +453,85 @@ function DirectorySection(props: {
         ) : (
           directory.alias
         )}
-        <span className="muted"> › {t.dedupeTitle}</span>
       </h2>
       {directory.skipped !== null && (
         <p className="muted">{t.skipDirectory[directory.skipped]}</p>
       )}
-      {directory.skipped === null && groups.length === 0 && (
-        <p className="muted">{t.nothing}</p>
-      )}
-      {directory.included && removal && groups.length > 0 && (
+      {taskViews(directory).map((view) => (
+        <TaskSection
+          key={view.task}
+          view={view}
+          active={directory.included}
+          onInclude={(groupId, included) =>
+            onEdit({
+              kind: "group",
+              directoryId,
+              task: view.task,
+              groupId,
+              included,
+            })
+          }
+          onKeep={(groupId, keep) =>
+            onEdit({
+              kind: "keep",
+              directoryId,
+              task: view.task,
+              groupId,
+              keep,
+            })
+          }
+        />
+      ))}
+    </section>
+  );
+}
+
+function TaskSection(props: {
+  view: TaskView;
+  /** 디렉터리가 실행에 포함되어 있는가. */
+  active: boolean;
+  onInclude: (groupId: string, included: boolean) => void;
+  onKeep: (groupId: string, keep: string[]) => void;
+}) {
+  const { view } = props;
+  const [shown, setShown] = useState(GROUP_PAGE);
+  const removed = view.groups.filter((g) => g.included).flatMap(removedRows);
+  const bytes = removed.reduce((sum, row) => sum + row.size, 0);
+  const review = view.groups.filter((group) => group.warning !== null).length;
+
+  return (
+    <section className="plan-task" aria-label={view.title}>
+      <h3>
+        {view.title}
+        {review > 0 && (
+          <span className="badge warning">
+            {t.needsReview} {formatCount(review)}
+          </span>
+        )}
+      </h3>
+      {view.groups.length === 0 && <p className="muted">{view.empty}</p>}
+      {props.active && view.groups.length > 0 && (
         <p className="muted">
-          {removal.kind === "trash"
-            ? `${t.toTrash(formatCount(count))} · ${t.reclaim(formatBytes(bytes))}`
-            : t.toArchive(formatCount(count), removal.folder)}
+          {view.removal.kind === "trash"
+            ? `${t.toTrash(formatCount(removed.length))} · ${t.reclaim(formatBytes(bytes))}`
+            : t.toArchive(formatCount(removed.length), view.removal.folder)}
         </p>
       )}
-      {directory.included &&
-        removal &&
-        groups.slice(0, shown).map((group) => (
-          <GroupCard
-            key={group.id}
-            group={group}
-            root={directory.path}
-            removalLabel={removal.kind === "trash" ? t.trash : t.archive}
-            onInclude={(included) =>
-              onEdit({
-                kind: "group",
-                directoryId,
-                groupId: group.id,
-                included,
-              })
-            }
-            onKeep={(keep) =>
-              onEdit({ kind: "keep", directoryId, groupId: group.id, keep })
-            }
-          />
-        ))}
-      {directory.included && groups.length > shown && (
+      {props.active &&
+        view.groups
+          .slice(0, shown)
+          .map((group) => (
+            <GroupCard
+              key={group.id}
+              group={group}
+              removalLabel={view.removal.kind === "trash" ? t.trash : t.archive}
+              onInclude={(included) => props.onInclude(group.id, included)}
+              onKeep={(keep) => props.onKeep(group.id, keep)}
+            />
+          ))}
+      {props.active && view.groups.length > shown && (
         <button type="button" onClick={() => setShown(shown + GROUP_PAGE)}>
-          {t.moreGroups(formatCount(groups.length - shown))}
+          {t.moreGroups(formatCount(view.groups.length - shown))}
         </button>
       )}
     </section>
@@ -359,43 +539,41 @@ function DirectorySection(props: {
 }
 
 function GroupCard(props: {
-  group: DuplicateGroup;
-  root: string;
+  group: GroupView;
   removalLabel: string;
   onInclude: (included: boolean) => void;
   onKeep: (keep: string[]) => void;
 }) {
   const { group } = props;
-  const first =
-    group.files.find((f) => group.keep.includes(f.path)) ?? group.files[0];
-  /** 디렉터리 기준 상대 경로로 보여준다. */
-  const relative = (path: string) =>
-    path.startsWith(props.root) ? path.slice(props.root.length + 1) : path;
 
   return (
     <div className={group.included ? "group" : "group excluded"}>
       <label className="check group-title">
         <input
           type="checkbox"
-          aria-label={t.groupLabel(first.name)}
+          aria-label={group.label}
           checked={group.included}
           onChange={(event) => props.onInclude(event.target.checked)}
         />
-        {t.groupTitle(
-          first.name,
-          formatCount(group.files.length - 1),
-          formatBytes(group.size),
+        {group.title}
+        {group.warning !== null && (
+          <span className="badge warning">{group.warning}</span>
         )}
       </label>
+      {group.notes.map((note) => (
+        <p key={note} className="group-note">
+          {note}
+        </p>
+      ))}
       <ul>
-        {group.files.map((file) => {
-          const kept = group.keep.includes(file.path);
+        {group.rows.map((row) => {
+          const kept = group.keep.includes(row.path);
           return (
-            <li key={file.path} className={kept ? "kept" : "removed"}>
+            <li key={row.path} className={kept ? "kept" : "removed"}>
               <label className="check">
                 <input
                   type="checkbox"
-                  aria-label={t.keepLabel(relative(file.path))}
+                  aria-label={t.keepLabel(row.name)}
                   checked={kept}
                   // 마지막으로 남은 파일은 해제할 수 없다. (FR-0004-13)
                   disabled={
@@ -404,8 +582,8 @@ function GroupCard(props: {
                   onChange={(event) =>
                     props.onKeep(
                       event.target.checked
-                        ? [...group.keep, file.path]
-                        : group.keep.filter((path) => path !== file.path),
+                        ? [...group.keep, row.path]
+                        : group.keep.filter((path) => path !== row.path),
                     )
                   }
                 />
@@ -413,10 +591,13 @@ function GroupCard(props: {
                   {kept ? t.keep : props.removalLabel}
                 </span>
               </label>
-              <span className="name" title={file.path}>
-                {relative(file.path)}
+              <span className="name" title={row.path}>
+                {row.name}
+                {!kept && row.target !== null && (
+                  <span className="target"> → {row.target}</span>
+                )}
               </span>
-              <span className="muted">{formatDate(file.modifiedMs)}</span>
+              <span className="muted">{row.detail}</span>
             </li>
           );
         })}

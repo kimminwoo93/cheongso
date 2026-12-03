@@ -5,7 +5,7 @@
 - 디렉터리 리스트 · 프리셋
 - 파일 최신화(최신 버전만 유지) · 중복 파일 제거 · 파일 자동 분류 · 일괄 처리
 
-현재 단계: 디렉터리 리스트와 프리셋 관리([PRD-0002](docs/prds/0002-directory-list-and-presets.md)), 디렉터리 내용 보기([PRD-0007](docs/prds/0007-directory-browser.md)), 중복 파일 제거([PRD-0004](docs/prds/0004-duplicate-removal.md))와 실행 이력·되돌리기까지 구현했습니다. 파일 최신화, 자동 분류, 일괄 처리는 아직 구현되지 않았습니다.
+현재 단계: 디렉터리 리스트와 프리셋 관리([PRD-0002](docs/prds/0002-directory-list-and-presets.md)), 디렉터리 내용 보기([PRD-0007](docs/prds/0007-directory-browser.md)), 중복 파일 제거([PRD-0004](docs/prds/0004-duplicate-removal.md)), 파일 최신화([PRD-0003](docs/prds/0003-file-version-cleanup.md))와 실행 이력·되돌리기까지 구현했습니다. 자동 분류와 일괄 처리는 아직 구현되지 않았습니다.
 
 ## 사전 요구사항
 

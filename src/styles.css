@@ -719,3 +719,20 @@ main {
   color: var(--accent);
   font-weight: 600;
 }
+
+.plan-task h3 {
+  margin: 12px 0 4px;
+  font-size: 14px;
+}
+
+.group-note {
+  margin: 0;
+  padding: 4px 12px 8px 36px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.group li.removed .target {
+  display: inline-block;
+  text-decoration: none;
+}

@@ -58,7 +58,33 @@ export type DirectoryPlan = {
   skipped: SkipDirectory | null;
   included: boolean;
   dedupe: { removal: Removal; groups: DuplicateGroup[] } | null;
+  versions: { removal: Removal; groups: VersionGroup[] } | null;
 };
+
+export type VersionFile = FileEntry & {
+  /** 판단한 버전 순서. 1이 가장 오래된 버전. */
+  order: number;
+  /** 이름에서 찾은 버전 표기. */
+  marker: string | null;
+  /** 보관 폴더로 옮길 때의 이름 (수정일을 붙임). */
+  archivedName: string;
+  /** 최신본으로 남을 때 표기를 떼고 바꿀 이름. */
+  strippedName: string | null;
+};
+
+export type VersionGroup = {
+  id: string;
+  baseName: string;
+  extension: string | null;
+  /** 버전 순서대로. 마지막이 최신본. */
+  files: VersionFile[];
+  keep: string[];
+  /** 이름의 순서와 수정 시각의 순서가 어긋남. 기본으로 제외된다. */
+  needsReview: boolean;
+  included: boolean;
+};
+
+export type Task = "dedupe" | "versions";
 
 /** 변경 계획. 원본은 코어가 갖고, UI는 편집만 보낸다. */
 export type Plan = {
@@ -69,8 +95,20 @@ export type Plan = {
 
 export type PlanEdit =
   | { kind: "directory"; directoryId: string; included: boolean }
-  | { kind: "group"; directoryId: string; groupId: string; included: boolean }
-  | { kind: "keep"; directoryId: string; groupId: string; keep: string[] };
+  | {
+      kind: "group";
+      directoryId: string;
+      task: Task;
+      groupId: string;
+      included: boolean;
+    }
+  | {
+      kind: "keep";
+      directoryId: string;
+      task: Task;
+      groupId: string;
+      keep: string[];
+    };
 
 export type Progress = {
   stage: "scan" | "hash" | "execute" | "undo";
@@ -99,7 +137,7 @@ export type Outcome =
 export type JournalEntry = {
   seq: number;
   directoryId: string;
-  task: "dedupe";
+  task: Task;
   action: Action;
   result: Outcome;
   bytes: number;

@@ -186,11 +186,17 @@ type DuplicateGroup = {
   included: boolean;
 };
 
-type VersionPlan = { groups: VersionGroup[] };
+type VersionPlan = { removal: Removal; groups: VersionGroup[] };
 type VersionGroup = {
   id: string;
-  baseName: string;
-  files: (FileEntry & { order: number; marker: string | null })[];
+  baseName: string; // 버전 표기를 뗀 이름, 확장자 제외
+  extension: string | null;
+  files: (FileEntry & {
+    order: number; // 1이 가장 오래된 버전. 배열도 이 순서다
+    marker: string | null;
+    archivedName: string; // 보관 폴더에서의 이름: 수정일을 붙임 (FR-0003-24)
+    strippedName: string | null; // 최신본으로 남을 때 바꿀 이름 (FR-0003-22)
+  })[];
   keep: string[];
   needsReview: boolean; // 이름 순서와 시각 순서가 어긋남 (FR-0003-11)
   included: boolean; // needsReview면 기본 false
@@ -218,9 +224,23 @@ UI에 보이는 그룹·이동 항목에서 실제 `Action` 목록을 만드는 
 ```ts
 type PlanEdit =
   | { kind: "directory"; directoryId: string; included: boolean }
-  | { kind: "group"; directoryId: string; groupId: string; included: boolean }
-  | { kind: "keep"; directoryId: string; groupId: string; keep: string[] };
+  | {
+      kind: "group";
+      directoryId: string;
+      task: "dedupe" | "versions";
+      groupId: string;
+      included: boolean;
+    }
+  | {
+      kind: "keep";
+      directoryId: string;
+      task: "dedupe" | "versions";
+      groupId: string;
+      keep: string[];
+    };
 ```
+
+중복 그룹을 편집하면 코어는 그 디렉터리의 버전 그룹을 다시 계산한다(중복 제거가 가져가는 파일이 달라지므로). 파일 구성이 그대로인 버전 그룹은 사용자의 편집을 유지한다.
 
 계획은 메모리에만 있고 한 번 실행하면 사라진다. 미리보기는 한 번에 하나다.
 

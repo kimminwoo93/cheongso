@@ -60,6 +60,18 @@ export const ko = {
     cancelling: "취소하는 중…",
     planTitle: "정리 계획",
     dedupeTitle: "중복 파일 제거",
+    versionsTitle: "파일 최신화",
+    versionGroupTitle: (name: string, count: string) =>
+      `${name} · ${count}개 버전`,
+    needsReview: "확인 필요",
+    reviewHint: (latest: string, later: string) =>
+      `이름으로는 ${latest}이(가) 최신이지만 ${later}이(가) 더 나중에 수정되었습니다.`,
+    renameHint: (from: string, to: string) =>
+      `남긴 파일의 이름을 바꿉니다: ${from} → ${to}`,
+    order: (order: string) => `순서 ${order}`,
+    modified: (when: string) => `수정 ${when}`,
+    created: (when: string) => `생성 ${when}`,
+    nothingVersions: "정리할 구버전이 없습니다.",
     toTrash: (count: string) => `${count}개 파일을 휴지통으로`,
     toArchive: (count: string, folder: string) =>
       `${count}개 파일을 보관 폴더(${folder})로`,

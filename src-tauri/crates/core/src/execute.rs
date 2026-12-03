@@ -47,12 +47,22 @@ fn active(plan: &Plan) -> impl Iterator<Item = &DirectoryPlan> {
         .filter(|d| d.included && d.skipped.is_none())
 }
 
-/// 계획이 실행하면 제거할 파일의 수.
+/// 계획이 실행하면 수행할 변경의 수: 제거할 파일과 이름을 바꿀 최신본.
 pub fn count_changes(plan: &Plan) -> u64 {
     active(plan)
-        .filter_map(|d| d.dedupe.as_ref())
-        .flat_map(|dedupe| dedupe.groups.iter().filter(|g| g.included))
-        .map(|group| group.removals().count() as u64)
+        .map(|directory| {
+            let duplicates = directory
+                .dedupe
+                .iter()
+                .flat_map(|plan| plan.groups.iter().filter(|g| g.included))
+                .map(|group| group.removals().count());
+            let versions = directory
+                .versions
+                .iter()
+                .flat_map(|plan| plan.groups.iter().filter(|g| g.included))
+                .map(|group| group.removals().count() + usize::from(group.rename().is_some()));
+            duplicates.chain(versions).sum::<usize>() as u64
+        })
         .sum()
 }
 
@@ -82,7 +92,38 @@ pub fn run(
     })
 }
 
+/// 실행 하나가 진행되는 동안의 상태.
+struct Runner<'a, 'h> {
+    writer: &'a mut RunWriter<'h>,
+    trasher: &'a dyn Trasher,
+    job: &'a Job,
+    problems: &'a mut Vec<JournalEntry>,
+    done: u64,
+    total: u64,
+}
+
+/// 제거 대상을 어디로 보내는가.
+enum Disposal<'a> {
+    Trash,
+    /// 보관 폴더로 옮긴다. `name`은 보관 폴더에서 쓸 파일명이다.
+    Archive {
+        folder: &'a str,
+        name: &'a str,
+    },
+}
+
+impl<'a> Disposal<'a> {
+    fn new(removal: &'a Removal, name: &'a str) -> Self {
+        match removal {
+            Removal::Trash => Self::Trash,
+            Removal::Archive { folder } => Self::Archive { folder, name },
+        }
+    }
+}
+
 /// 계획의 변경을 차례로 수행한다. 취소로 멈췄으면 `true`.
+///
+/// 디렉터리마다 중복 제거를 먼저, 파일 최신화를 다음에 한다. (PRD-0004 Q3)
 fn apply(
     plan: &Plan,
     writer: &mut RunWriter<'_>,
@@ -90,44 +131,66 @@ fn apply(
     job: &Job,
     problems: &mut Vec<JournalEntry>,
 ) -> Result<bool, CoreError> {
-    let total = count_changes(plan);
-    let mut done = 0;
+    let mut runner = Runner {
+        writer,
+        trasher,
+        job,
+        problems,
+        done: 0,
+        total: count_changes(plan),
+    };
     for directory in active(plan) {
-        let Some(dedupe) = &directory.dedupe else {
-            continue;
-        };
-        for group in dedupe.groups.iter().filter(|g| g.included) {
+        for (removal, group) in directory
+            .dedupe
+            .iter()
+            .flat_map(|plan| plan.groups.iter().map(move |g| (&plan.removal, g)))
+            .filter(|(_, group)| group.included)
+        {
             // 남기기로 한 파일이 하나도 온전하지 않으면 이 그룹에서는 아무것도 제거하지 않는다.
             let keep_intact = group
                 .files
                 .iter()
                 .any(|f| group.keep.contains(&f.path) && f.is_intact());
             for file in group.removals() {
-                // 취소는 파일 하나의 처리 사이에서만 확인한다. (FR-0006-21)
+                let disposal = Disposal::new(removal, &file.name);
+                if runner.remove(directory, Task::Dedupe, disposal, file, keep_intact)? {
+                    return Ok(true);
+                }
+            }
+        }
+
+        for (removal, group) in directory
+            .versions
+            .iter()
+            .flat_map(|plan| plan.groups.iter().map(move |g| (&plan.removal, g)))
+            .filter(|(_, group)| group.included)
+        {
+            // 최신본이 사라졌거나 바뀌었으면 구버전을 치우지 않는다.
+            let keep_intact = group
+                .files
+                .iter()
+                .any(|f| group.keep.contains(&f.entry.path) && f.entry.is_intact());
+            for file in group.removals() {
+                let disposal = Disposal::new(removal, &file.archived_name);
+                if runner.remove(
+                    directory,
+                    Task::Versions,
+                    disposal,
+                    &file.entry,
+                    keep_intact,
+                )? {
+                    return Ok(true);
+                }
+            }
+            if let Some((file, new_name)) = group.rename() {
                 if job.is_cancelled() {
                     return Ok(true);
                 }
-                job.report(
-                    Progress::new(Stage::Execute, &directory.alias)
-                        .count(done, total)
-                        .current(&file.name),
-                );
-                let entry = remove_duplicate(
-                    writer,
-                    directory,
-                    &dedupe.removal,
-                    file,
-                    keep_intact,
-                    trasher,
-                )?;
-                if entry.result != Outcome::Done {
-                    problems.push(entry);
-                }
-                done += 1;
+                runner.rename(directory, &file.entry, new_name)?;
             }
         }
     }
-    job.report_now(Progress::new(Stage::Execute, "").count(done, total));
+    job.report_now(Progress::new(Stage::Execute, "").count(runner.done, runner.total));
     Ok(false)
 }
 
@@ -137,72 +200,139 @@ fn failed(error: impl ToString) -> Outcome {
     }
 }
 
-/// 제거 대상 하나를 처리한다. 파일을 건드리기 전에 의도를 저널에 먼저 남긴다. (NFR-0000-03)
-fn remove_duplicate(
-    writer: &mut RunWriter<'_>,
-    directory: &DirectoryPlan,
-    removal: &Removal,
-    file: &FileEntry,
-    keep_intact: bool,
-    trasher: &dyn Trasher,
-) -> Result<JournalEntry, CoreError> {
-    let id = &directory.directory_id;
-    let trash = || Action::Trash {
-        path: file.path.clone(),
-    };
-    let skipped = |reason| Outcome::Skipped { reason };
-
-    // 계획은 코어가 만들지만, 등록한 디렉터리 밖의 파일은 어떤 경우에도 건드리지 않는다.
-    let Ok(relative) = file.path.strip_prefix(&directory.path) else {
-        let outcome = failed("outside the registered directory");
-        return writer.record(id, Task::Dedupe, trash(), outcome, file.size);
-    };
-    let precondition = if !keep_intact {
-        Some(SkipReason::KeepChanged)
-    } else if fs::symlink_metadata(&file.path).is_err() {
+/// 스캔 이후 파일이 사라졌거나 바뀌었으면 그 사유. (FR-0004-21)
+fn changed_since_scan(file: &FileEntry) -> Option<SkipReason> {
+    if fs::symlink_metadata(&file.path).is_err() {
         Some(SkipReason::Missing)
     } else if !file.is_intact() {
         Some(SkipReason::Changed)
     } else {
         None
-    };
+    }
+}
 
-    match removal {
-        Removal::Trash => {
-            if let Some(reason) = precondition {
-                return writer.record(id, Task::Dedupe, trash(), skipped(reason), file.size);
-            }
-            let pending = writer.begin(id, Task::Dedupe, trash(), file.size)?;
-            let outcome = match trasher.trash(&file.path) {
-                Ok(()) => Outcome::Done,
-                Err(e) => failed(e),
-            };
-            writer.complete(pending, outcome)
+impl Runner<'_, '_> {
+    /// 제거 대상 하나를 처리한다. 취소되어 처리하지 않았으면 `true`.
+    fn remove(
+        &mut self,
+        directory: &DirectoryPlan,
+        task: Task,
+        disposal: Disposal<'_>,
+        file: &FileEntry,
+        keep_intact: bool,
+    ) -> Result<bool, CoreError> {
+        // 취소는 파일 하나의 처리 사이에서만 확인한다. (FR-0006-21)
+        if self.job.is_cancelled() {
+            return Ok(true);
         }
-        Removal::Archive { folder } => {
-            // 보관 폴더 안에서 원래의 하위 경로를 유지한다.
-            let mut target_dir = directory.path.clone();
-            target_dir.extend(folder.split(['/', '\\']));
-            // 빈 경로를 붙이면 끝에 구분자가 생겨, 보관 폴더가 링크일 때 링크를 따라가게 된다.
-            if let Some(parent) = relative.parent().filter(|p| !p.as_os_str().is_empty()) {
-                target_dir.push(parent);
+        self.job.report(
+            Progress::new(Stage::Execute, &directory.alias)
+                .count(self.done, self.total)
+                .current(&file.name),
+        );
+        let entry = self.dispose(directory, task, disposal, file, keep_intact)?;
+        if entry.result != Outcome::Done {
+            self.problems.push(entry);
+        }
+        self.done += 1;
+        Ok(false)
+    }
+
+    /// 파일을 건드리기 전에 의도를 저널에 먼저 남긴다. (NFR-0000-03)
+    fn dispose(
+        &mut self,
+        directory: &DirectoryPlan,
+        task: Task,
+        disposal: Disposal<'_>,
+        file: &FileEntry,
+        keep_intact: bool,
+    ) -> Result<JournalEntry, CoreError> {
+        let writer = &mut *self.writer;
+        let id = &directory.directory_id;
+        let trash = || Action::Trash {
+            path: file.path.clone(),
+        };
+        let skipped = |reason| Outcome::Skipped { reason };
+
+        // 계획은 코어가 만들지만, 등록한 디렉터리 밖의 파일은 어떤 경우에도 건드리지 않는다.
+        let Ok(relative) = file.path.strip_prefix(&directory.path) else {
+            let outcome = failed("outside the registered directory");
+            return writer.record(id, task, trash(), outcome, file.size);
+        };
+        let precondition = if keep_intact {
+            changed_since_scan(file)
+        } else {
+            Some(SkipReason::KeepChanged)
+        };
+
+        match disposal {
+            Disposal::Trash => {
+                if let Some(reason) = precondition {
+                    return writer.record(id, task, trash(), skipped(reason), file.size);
+                }
+                let pending = writer.begin(id, task, trash(), file.size)?;
+                let outcome = match self.trasher.trash(&file.path) {
+                    Ok(()) => Outcome::Done,
+                    Err(e) => failed(e),
+                };
+                writer.complete(pending, outcome)
             }
-            let exists = |path: &Path| fs::symlink_metadata(path).is_ok();
-            let to = name::available(&target_dir, &file.name, exists);
-            let action = Action::Move {
-                from: file.path.clone(),
-                to: to.clone(),
-            };
-            if let Some(reason) = precondition {
-                return writer.record(id, Task::Dedupe, action, skipped(reason), file.size);
+            Disposal::Archive { folder, name } => {
+                // 보관 폴더 안에서 원래의 하위 경로를 유지한다.
+                let mut target_dir = directory.path.clone();
+                target_dir.extend(folder.split(['/', '\\']));
+                // 빈 경로를 붙이면 끝에 구분자가 생겨, 보관 폴더가 링크일 때 링크를 따라가게 된다.
+                if let Some(parent) = relative.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    target_dir.push(parent);
+                }
+                let exists = |path: &Path| fs::symlink_metadata(path).is_ok();
+                let to = name::available(&target_dir, name, exists);
+                let action = Action::Move {
+                    from: file.path.clone(),
+                    to: to.clone(),
+                };
+                if let Some(reason) = precondition {
+                    return writer.record(id, task, action, skipped(reason), file.size);
+                }
+                if let Err(e) = create_dirs(writer, id, task, &directory.path, &target_dir) {
+                    return writer.record(id, task, action, failed(e), file.size);
+                }
+                let pending = writer.begin(id, task, action, file.size)?;
+                let outcome = move_file(&file.path, &to);
+                writer.complete(pending, outcome)
             }
-            if let Err(e) = create_dirs(writer, id, &directory.path, &target_dir) {
-                return writer.record(id, Task::Dedupe, action, failed(e), file.size);
-            }
-            let pending = writer.begin(id, Task::Dedupe, action, file.size)?;
+        }
+    }
+
+    /// 남긴 최신본의 이름에서 버전 표기를 뗀다. 같은 이름의 파일이 있으면 바꾸지 않는다. (FR-0003-22)
+    fn rename(
+        &mut self,
+        directory: &DirectoryPlan,
+        file: &FileEntry,
+        new_name: &str,
+    ) -> Result<(), CoreError> {
+        let id = &directory.directory_id;
+        let action = Action::Move {
+            from: file.path.clone(),
+            to: file.path.with_file_name(new_name),
+        };
+        let entry = if !file.path.starts_with(&directory.path) {
+            let outcome = failed("outside the registered directory");
+            self.writer.record(id, Task::Versions, action, outcome, 0)?
+        } else if let Some(reason) = changed_since_scan(file) {
+            let outcome = Outcome::Skipped { reason };
+            self.writer.record(id, Task::Versions, action, outcome, 0)?
+        } else {
+            let to = file.path.with_file_name(new_name);
+            let pending = self.writer.begin(id, Task::Versions, action, 0)?;
             let outcome = move_file(&file.path, &to);
-            writer.complete(pending, outcome)
+            self.writer.complete(pending, outcome)?
+        };
+        if entry.result != Outcome::Done {
+            self.problems.push(entry);
         }
+        self.done += 1;
+        Ok(())
     }
 }
 
@@ -214,6 +344,7 @@ fn remove_duplicate(
 fn create_dirs(
     writer: &mut RunWriter<'_>,
     directory_id: &str,
+    task: Task,
     root: &Path,
     target: &Path,
 ) -> std::io::Result<()> {
@@ -237,7 +368,7 @@ fn create_dirs(
             path: dir.to_path_buf(),
         };
         let pending = writer
-            .begin(directory_id, Task::Dedupe, action, 0)
+            .begin(directory_id, task, action, 0)
             .map_err(journal)?;
         let outcome = match fs::create_dir(dir) {
             Ok(()) => Outcome::Done,
@@ -425,6 +556,7 @@ mod tests {
             .clone();
         plan.apply(PlanEdit::Group {
             directory_id: "d1".into(),
+            task: Task::Dedupe,
             group_id,
             included: false,
         })
@@ -769,5 +901,243 @@ mod tests {
         assert_eq!(remaining.len(), 100);
         assert_eq!(journals(), 100);
         assert!(!remaining.iter().any(|r| r.id == ids[0] || r.id == ids[1]));
+    }
+
+    // ---- 파일 최신화 (PRD-0003) ----
+
+    use crate::model::{VersionRemoval, VersionSettings};
+    use crate::tasks::versions::tests::write as write_at;
+
+    impl Sandbox {
+        /// 중복 파일 없이 빈 디렉터리로 시작한다.
+        fn empty() -> Self {
+            let sandbox = Self::new();
+            fs::remove_dir_all(&sandbox.root).unwrap();
+            fs::create_dir_all(&sandbox.root).unwrap();
+            sandbox
+        }
+
+        /// a_v1(11-12), a_v2(11-20), a_v3(11-28)
+        fn with_versions() -> Self {
+            let sandbox = Self::empty();
+            write_at(&sandbox.root, "a_v1.txt", 11, 12);
+            write_at(&sandbox.root, "a_v2.txt", 11, 20);
+            write_at(&sandbox.root, "a_v3.txt", 11, 28);
+            sandbox
+        }
+
+        fn versions_plan(&self, change: impl FnOnce(&mut VersionSettings)) -> Plan {
+            let mut preset = preset::built_ins().remove(1);
+            change(preset.versions.as_mut().unwrap());
+            let target = Target {
+                directory: Directory {
+                    id: "d1".into(),
+                    path: self.root.clone(),
+                    alias: "테스트".into(),
+                    preset_id: Some(preset.id.clone()),
+                    include_subdirs: true,
+                },
+                preset: Some(preset),
+            };
+            plan::create(&[target], &HashCache::in_memory(), &Job::silent()).unwrap()
+        }
+    }
+
+    #[test]
+    fn old_versions_move_to_the_archive_with_their_modified_date() {
+        let sandbox = Sandbox::with_versions();
+        let plan = sandbox.versions_plan(|_| {});
+        assert_eq!(count_changes(&plan), 2);
+
+        let report = sandbox.run(&plan);
+
+        assert_eq!(
+            sandbox.files(),
+            [
+                "_이전 버전/a_v1_20261112.txt",
+                "_이전 버전/a_v2_20261120.txt",
+                "a_v3.txt"
+            ]
+        );
+        assert!(report.problems.is_empty());
+        assert_eq!((summary(&report).done, report.run.undoable), (2, 2));
+        let entries = sandbox.history.entries(&report.run.id).unwrap();
+        assert!(entries.iter().all(|e| e.task == Task::Versions));
+    }
+
+    #[test]
+    fn undo_brings_old_versions_back_under_their_original_names() {
+        let sandbox = Sandbox::with_versions();
+        let before = sandbox.files();
+        let report = sandbox.run(&sandbox.versions_plan(|_| {}));
+
+        let undone = sandbox
+            .history
+            .undo(&report.run.id, None, &Job::silent())
+            .unwrap();
+
+        assert_eq!(undone.restored, 2);
+        assert_eq!(sandbox.files(), before);
+        assert!(!sandbox.exists("_이전 버전"));
+    }
+
+    #[test]
+    fn versions_in_subfolders_keep_their_folder_inside_the_archive() {
+        let sandbox = Sandbox::empty();
+        write_at(&sandbox.root, "sub/b_v1.txt", 11, 1);
+        write_at(&sandbox.root, "sub/b_v2.txt", 11, 2);
+
+        sandbox.run(&sandbox.versions_plan(|_| {}));
+
+        assert_eq!(
+            sandbox.files(),
+            ["_이전 버전/sub/b_v1_20261101.txt", "sub/b_v2.txt"]
+        );
+    }
+
+    #[test]
+    fn an_archived_name_that_is_taken_gets_a_number() {
+        let sandbox = Sandbox::with_versions();
+        let plan = sandbox.versions_plan(|_| {});
+        write_at(&sandbox.root, "_이전 버전/a_v1_20261112.txt", 1, 1);
+
+        sandbox.run(&plan);
+
+        assert!(sandbox.exists("_이전 버전/a_v1_20261112 (2).txt"));
+        let untouched = fs::read_to_string(sandbox.root.join("_이전 버전/a_v1_20261112.txt"));
+        assert_eq!(untouched.unwrap(), "_이전 버전/a_v1_20261112.txt");
+    }
+
+    #[test]
+    fn old_versions_stay_when_the_latest_changed_after_the_scan() {
+        let sandbox = Sandbox::with_versions();
+        let plan = sandbox.versions_plan(|_| {});
+        fs::remove_file(sandbox.root.join("a_v3.txt")).unwrap();
+
+        let report = sandbox.run(&plan);
+
+        assert_eq!(sandbox.files(), ["a_v1.txt", "a_v2.txt"]);
+        assert_eq!(summary(&report).skipped, 2);
+        assert!(report.problems.iter().all(|p| p.result
+            == Outcome::Skipped {
+                reason: SkipReason::KeepChanged
+            }));
+    }
+
+    #[test]
+    fn groups_that_need_review_are_not_executed_by_default() {
+        let sandbox = Sandbox::empty();
+        write_at(&sandbox.root, "c_v1.txt", 11, 15);
+        write_at(&sandbox.root, "c_v2.txt", 11, 10);
+        let plan = sandbox.versions_plan(|_| {});
+        assert_eq!(count_changes(&plan), 0);
+
+        let report = sandbox.run(&plan);
+
+        assert_eq!(sandbox.files(), ["c_v1.txt", "c_v2.txt"]);
+        assert_eq!(summary(&report).done, 0);
+    }
+
+    #[test]
+    fn old_versions_can_go_to_the_trash_instead() {
+        let sandbox = Sandbox::with_versions();
+        let plan = sandbox.versions_plan(|settings| settings.removal = VersionRemoval::Trash);
+
+        let report = sandbox.run(&plan);
+
+        assert_eq!(sandbox.files(), ["a_v3.txt"]);
+        assert_eq!((report.run.trashed, report.run.undoable), (2, 0));
+    }
+
+    #[test]
+    fn the_latest_can_lose_its_marker_and_undo_restores_everything() {
+        let sandbox = Sandbox::empty();
+        write_at(&sandbox.root, "보고서.txt", 11, 1);
+        write_at(&sandbox.root, "보고서_v2.txt", 11, 9);
+        let before = sandbox.files();
+        let plan = sandbox.versions_plan(|settings| settings.strip_marker_from_latest = true);
+
+        let report = sandbox.run(&plan);
+
+        // 원본이 보관 폴더로 간 뒤 최신본이 그 이름을 받는다.
+        assert_eq!(
+            sandbox.files(),
+            ["_이전 버전/보고서_20261101.txt", "보고서.txt"]
+        );
+        let latest = fs::read_to_string(sandbox.root.join("보고서.txt")).unwrap();
+        assert_eq!(latest, "보고서_v2.txt");
+        assert!(report.problems.is_empty());
+        assert_eq!(report.run.undoable, 2);
+
+        sandbox
+            .history
+            .undo(&report.run.id, None, &Job::silent())
+            .unwrap();
+        assert_eq!(sandbox.files(), before);
+    }
+
+    #[test]
+    fn the_latest_keeps_its_name_when_the_plain_name_is_taken() {
+        let sandbox = Sandbox::with_versions();
+        let plan = sandbox.versions_plan(|settings| settings.strip_marker_from_latest = true);
+        // 스캔 뒤에 같은 이름의 파일이 생겼다.
+        fs::write(sandbox.root.join("a.txt"), "someone else").unwrap();
+
+        let report = sandbox.run(&plan);
+
+        assert!(sandbox.exists("a_v3.txt"));
+        assert_eq!(
+            fs::read_to_string(sandbox.root.join("a.txt")).unwrap(),
+            "someone else"
+        );
+        assert_eq!(
+            report.problems.last().unwrap().result,
+            Outcome::Skipped {
+                reason: SkipReason::TargetExists
+            }
+        );
+    }
+
+    #[test]
+    fn dedupe_runs_before_versions_in_the_same_directory() {
+        let sandbox = Sandbox::empty();
+        fs::write(sandbox.root.join("보고서.pdf"), "same").unwrap();
+        fs::write(sandbox.root.join("보고서 (1).pdf"), "same").unwrap();
+        write_at(&sandbox.root, "메모_v1.txt", 11, 1);
+        write_at(&sandbox.root, "메모_v2.txt", 11, 2);
+        let mut preset = preset::built_ins().remove(0);
+        preset.versions = preset::built_ins().remove(1).versions;
+        let target = Target {
+            directory: Directory {
+                id: "d1".into(),
+                path: sandbox.root.clone(),
+                alias: "테스트".into(),
+                preset_id: Some(preset.id.clone()),
+                include_subdirs: true,
+            },
+            preset: Some(preset),
+        };
+        let plan = plan::create(&[target], &HashCache::in_memory(), &Job::silent()).unwrap();
+
+        let report = sandbox.run(&plan);
+
+        assert_eq!(
+            sandbox.files(),
+            [
+                "_이전 버전/메모_v1_20261101.txt",
+                "메모_v2.txt",
+                "보고서.pdf"
+            ]
+        );
+        let tasks: Vec<Task> = sandbox
+            .history
+            .entries(&report.run.id)
+            .unwrap()
+            .iter()
+            .filter(|e| !matches!(e.action, Action::CreateDir { .. }))
+            .map(|e| e.task)
+            .collect();
+        assert_eq!(tasks, [Task::Dedupe, Task::Versions]);
+        assert_eq!((report.run.trashed, report.run.undoable), (1, 1));
     }
 }

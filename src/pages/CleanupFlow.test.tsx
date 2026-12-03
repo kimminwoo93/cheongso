@@ -7,7 +7,14 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as api from "../api";
-import type { FileEntry, Plan, Run, RunReport } from "../api";
+import type {
+  FileEntry,
+  Plan,
+  Run,
+  RunReport,
+  VersionFile,
+  VersionGroup,
+} from "../api";
 import { CleanupFlow } from "./CleanupFlow";
 
 vi.mock("../api", async (importOriginal) => ({
@@ -55,6 +62,7 @@ function plan(change: Partial<Plan["directories"][number]> = {}): Plan {
             },
           ],
         },
+        versions: null,
         ...change,
       },
     ],
@@ -145,6 +153,7 @@ test("남길 파일을 추가하면 편집을 코어에 보내고 돌려받은 �
   expect(mock.updatePlan).toHaveBeenCalledWith("plan1", {
     kind: "keep",
     directoryId: "d1",
+    task: "dedupe",
     groupId: "g1",
     keep: ["/data/dl/a.pdf", "/data/dl/sub/a.pdf"],
   });
@@ -164,6 +173,7 @@ test("그룹을 제외하면 실행할 항목이 없어 실행 버튼이 비활�
   expect(mock.updatePlan).toHaveBeenCalledWith("plan1", {
     kind: "group",
     directoryId: "d1",
+    task: "dedupe",
     groupId: "g1",
     included: false,
   });
@@ -314,4 +324,142 @@ test("실행을 시작하지 못하면 미리보기로 돌아와 계획을 버�
   );
   fireEvent.click(screen.getByRole("button", { name: "닫기" }));
   expect(mock.discardPlan).toHaveBeenCalledWith("plan1");
+});
+
+const version = (
+  name: string,
+  order: number,
+  day: number,
+  change: Partial<VersionFile> = {},
+): VersionFile => ({
+  path: `/data/dl/${name}`,
+  name,
+  size: 2048,
+  modifiedMs: new Date(2026, 10, day, 14, 30).getTime(),
+  createdMs: null,
+  order,
+  marker: `_v${order}`,
+  archivedName: name.replace(".xlsx", `_202611${day}.xlsx`),
+  strippedName: null,
+  ...change,
+});
+
+function versionsPlan(change: Partial<VersionGroup> = {}): Plan {
+  return plan({
+    dedupe: null,
+    versions: {
+      removal: { kind: "archive", folder: "_이전 버전" },
+      groups: [
+        {
+          id: "v1",
+          baseName: "견적서",
+          extension: "xlsx",
+          files: [
+            version("견적서_v1.xlsx", 1, 12),
+            version("견적서_v2.xlsx", 2, 20),
+            version("견적서_v3.xlsx", 3, 28),
+          ],
+          keep: ["/data/dl/견적서_v3.xlsx"],
+          needsReview: false,
+          included: true,
+          ...change,
+        },
+      ],
+    },
+  });
+}
+
+test("버전 그룹은 최신본을 남기고 구버전의 보관 이름을 보여준다", async () => {
+  mock.createPlan.mockResolvedValue(versionsPlan());
+  show();
+
+  expect(await screen.findByText("견적서 (.xlsx) · 3개 버전")).toBeTruthy();
+  expect(screen.getByText("2개 파일을 보관 폴더(_이전 버전)로")).toBeTruthy();
+  expect(screen.getByText("→ 견적서_v1_20261112.xlsx")).toBeTruthy();
+  expect(screen.queryByText("→ 견적서_v3_20261128.xlsx")).toBeNull();
+  expect(
+    screen.getByText("순서 3 · 수정 2026-11-28 14:30 · 2.0KB"),
+  ).toBeTruthy();
+  const latest = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "견적서_v3.xlsx 남기기",
+  });
+  expect(latest.checked && latest.disabled).toBe(true);
+  expect(screen.getByRole("button", { name: "2건 실행" })).toBeTruthy();
+});
+
+test("버전 그룹의 편집은 파일 최신화 작업으로 보낸다", async () => {
+  mock.createPlan.mockResolvedValue(versionsPlan());
+  mock.updatePlan.mockResolvedValue(versionsPlan());
+  show();
+
+  fireEvent.click(
+    await screen.findByRole("checkbox", { name: "견적서_v2.xlsx 남기기" }),
+  );
+
+  expect(mock.updatePlan).toHaveBeenCalledWith("plan1", {
+    kind: "keep",
+    directoryId: "d1",
+    task: "versions",
+    groupId: "v1",
+    keep: ["/data/dl/견적서_v3.xlsx", "/data/dl/견적서_v2.xlsx"],
+  });
+});
+
+test("확인이 필요한 그룹은 기본으로 빠져 있고 이유를 보여준다", async () => {
+  mock.createPlan.mockResolvedValue(
+    versionsPlan({
+      files: [
+        version("계약서_v1.xlsx", 1, 15),
+        version("계약서_v2.xlsx", 2, 10),
+      ],
+      keep: ["/data/dl/계약서_v2.xlsx"],
+      needsReview: true,
+      included: false,
+    }),
+  );
+  show();
+
+  expect(
+    await screen.findByText(
+      "이름으로는 계약서_v2.xlsx이(가) 최신이지만 계약서_v1.xlsx이(가) 더 나중에 수정되었습니다.",
+    ),
+  ).toBeTruthy();
+  expect(screen.getAllByText(/확인 필요/).length).toBe(2);
+  const group = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "견적서 (.xlsx) 그룹 정리",
+  });
+  expect(group.checked).toBe(false);
+  const execute = screen.getByRole<HTMLButtonElement>("button", {
+    name: "0건 실행",
+  });
+  expect(execute.disabled).toBe(true);
+});
+
+test("최신본의 이름을 바꿀 예정이면 알려준다", async () => {
+  const files = [
+    version("견적서_v1.xlsx", 1, 12),
+    version("견적서_v2.xlsx", 2, 20, { strippedName: "견적서.xlsx" }),
+  ];
+  mock.createPlan.mockResolvedValue(
+    versionsPlan({ files, keep: ["/data/dl/견적서_v2.xlsx"] }),
+  );
+  show();
+  expect(
+    await screen.findByText(
+      "남긴 파일의 이름을 바꿉니다: 견적서_v2.xlsx → 견적서.xlsx",
+    ),
+  ).toBeTruthy();
+});
+
+test("중복 제거와 파일 최신화를 한 디렉터리에서 함께 보여준다", async () => {
+  const both = plan();
+  both.directories[0].versions = versionsPlan().directories[0].versions;
+  mock.createPlan.mockResolvedValue(both);
+  show();
+
+  expect(
+    await screen.findByRole("region", { name: "중복 파일 제거" }),
+  ).toBeTruthy();
+  expect(screen.getByRole("region", { name: "파일 최신화" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "4건 실행" })).toBeTruthy();
 });
