@@ -55,6 +55,7 @@ sequenceDiagram
 | 모듈              | 책임                                                                                       | 근거                      |
 | ----------------- | ------------------------------------------------------------------------------------------ | ------------------------- |
 | `guard`           | 등록 가능한 경로인지 판단 (시스템 디렉터리, 홈, 포함 관계)                                 | FR-0000-09, FR-0002-03/04 |
+| `browse`          | 등록한 디렉터리의 폴더 하나를 읽기 전용으로 나열, 밖으로 벗어나는 경로 거부                | PRD-0007                  |
 | `scan`            | 디렉터리 순회, 기본 제외 규칙, `FileEntry` 수집                                            | FR-0000-08/10             |
 | `name`            | 파일명 정규화(NFC, 대소문자), 버전 표기 파싱, 충돌 시 번호 붙이기                          | NFR-0000-07, FR-0003-02   |
 | `tasks::dedupe`   | 크기 → 부분 해시 → 전체 해시로 중복 그룹 판별, 보존 대상 선택                              | PRD-0004                  |
@@ -87,22 +88,23 @@ sequenceDiagram
 
 ## 5. 커맨드와 이벤트
 
-| 커맨드                                             | 내용                                                              |
-| -------------------------------------------------- | ----------------------------------------------------------------- |
-| `directory_pick` / `directory_suggestions`         | 폴더 선택 대화상자, 추천 디렉터리 (대화상자는 커맨드 계층이 연다) |
-| `directory_reveal`                                 | 등록된 디렉터리를 OS 탐색기에서 열기 (FR-0002-12)                 |
-| `preset_defaults`                                  | 작업을 새로 켤 때 쓰는 기본 설정                                  |
-| `directory_list` / `_add` / `_update` / `_remove`  | 대상 디렉터리 관리 (PRD-0002 4.1)                                 |
-| `directory_stats`                                  | 파일 수·용량 집계 (비동기, FR-0002-11)                            |
-| `preset_list` / `_save` / `_duplicate` / `_delete` | 프리셋 관리 (PRD-0002 4.2)                                        |
-| `preset_export` / `_import`                        | 프리셋 파일 내보내기·가져오기 (FR-0002-26)                        |
-| `plan_create`                                      | 디렉터리 1개 이상을 스캔해 계획 생성                              |
-| `plan_update`                                      | 미리보기 편집 반영, 필요 시 연쇄 재계산                           |
-| `plan_execute` / `plan_discard`                    | 계획 실행 / 폐기                                                  |
-| `job_cancel`                                       | 진행 중인 스캔·실행 취소                                          |
-| `history_list` / `_get` / `_undo`                  | 실행 이력 조회, 되돌리기                                          |
-| `settings_get` / `_save`                           | 앱 설정                                                           |
-| `reveal_in_file_manager`                           | 등록된 디렉터리·계획 내 파일을 탐색기에서 표시                    |
+| 커맨드                                             | 내용                                                                                   |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `directory_pick` / `directory_suggestions`         | 폴더 선택 대화상자, 추천 디렉터리 (대화상자는 커맨드 계층이 연다)                      |
+| `directory_reveal`                                 | 등록된 디렉터리를 OS 탐색기에서 열기 (FR-0002-12)                                      |
+| `browse_list` / `browse_open` / `browse_reveal`    | 디렉터리 내용 보기, 항목 열기·탐색기 표시. 디렉터리 ID와 경로 조각만 받는다 (PRD-0007) |
+| `preset_defaults`                                  | 작업을 새로 켤 때 쓰는 기본 설정                                                       |
+| `directory_list` / `_add` / `_update` / `_remove`  | 대상 디렉터리 관리 (PRD-0002 4.1)                                                      |
+| `directory_stats`                                  | 파일 수·용량 집계 (비동기, FR-0002-11)                                                 |
+| `preset_list` / `_save` / `_duplicate` / `_delete` | 프리셋 관리 (PRD-0002 4.2)                                                             |
+| `preset_export` / `_import`                        | 프리셋 파일 내보내기·가져오기 (FR-0002-26)                                             |
+| `plan_create`                                      | 디렉터리 1개 이상을 스캔해 계획 생성                                                   |
+| `plan_update`                                      | 미리보기 편집 반영, 필요 시 연쇄 재계산                                                |
+| `plan_execute` / `plan_discard`                    | 계획 실행 / 폐기                                                                       |
+| `job_cancel`                                       | 진행 중인 스캔·실행 취소                                                               |
+| `history_list` / `_get` / `_undo`                  | 실행 이력 조회, 되돌리기                                                               |
+| `settings_get` / `_save`                           | 앱 설정                                                                                |
+| `reveal_in_file_manager`                           | 등록된 디렉터리·계획 내 파일을 탐색기에서 표시                                         |
 
 오래 걸리는 커맨드(`plan_create`, `plan_execute`, `history_undo`)는 작업 ID를 즉시 돌려주고, 진행 상황은 이벤트로 보낸다(NFR-0000-01).
 
