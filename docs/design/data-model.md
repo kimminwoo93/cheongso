@@ -150,30 +150,34 @@ type FileEntry = {
   path: string; // 절대 경로
   name: string; // NFC로 정규화한 파일명
   size: number;
-  modifiedAt: string; // ISO 8601
-  createdAt: string | null; // 파일 시스템이 제공하지 않으면 null
+  modifiedMs: number; // Unix epoch 밀리초
+  createdMs: number | null; // 파일 시스템이 제공하지 않으면 null
 };
 ```
+
+시각은 스캔 시점과 실행 직전의 값을 정확히 비교해야 하므로(FR-0004-21) 문자열이 아니라 밀리초 정수로 둔다.
 
 ## 5. 계획
 
 ```ts
 type Plan = {
   id: string;
-  createdAt: string;
+  createdMs: number;
   directories: DirectoryPlan[];
 };
 
 type DirectoryPlan = {
   directoryId: string;
-  skipped: string | null; // 건너뛴 사유 (프리셋 없음, 경로 없음 등)
+  alias: string;
+  path: string;
+  skipped: "noPreset" | "unavailable" | "noTasks" | null; // 건너뛴 사유
   included: boolean; // 미리보기에서 디렉터리 단위 제외
   dedupe: DedupePlan | null;
   versions: VersionPlan | null;
   classify: ClassifyPlan | null;
 };
 
-type DedupePlan = { groups: DuplicateGroup[]; reclaimBytes: number };
+type DedupePlan = { removal: Removal; groups: DuplicateGroup[] }; // 확보 예상 용량은 UI가 그룹에서 계산
 type DuplicateGroup = {
   id: string;
   size: number;
@@ -209,6 +213,17 @@ type ClassifyMove = {
 
 UI에 보이는 그룹·이동 항목에서 실제 `Action` 목록을 만드는 것은 코어가 실행 시점에 한다.
 
+미리보기의 편집은 다음 중 하나다. 코어는 `keep`이 비어 있거나 그룹에 없는 경로를 담고 있으면 거부한다(FR-0004-13).
+
+```ts
+type PlanEdit =
+  | { kind: "directory"; directoryId: string; included: boolean }
+  | { kind: "group"; directoryId: string; groupId: string; included: boolean }
+  | { kind: "keep"; directoryId: string; groupId: string; keep: string[] };
+```
+
+계획은 메모리에만 있고 한 번 실행하면 사라진다. 미리보기는 한 번에 하나다.
+
 ## 6. 실행과 이력
 
 ```ts
@@ -217,12 +232,18 @@ type Action =
   | { kind: "trash"; path: string }
   | { kind: "createDir"; path: string };
 
+type SkipReason = "missing" | "changed" | "keepChanged" | "targetExists";
+
 type JournalEntry = {
   seq: number;
   directoryId: string;
   task: "dedupe" | "versions" | "classify";
   action: Action;
-  result: { status: "done" } | { status: "skipped" | "failed"; reason: string };
+  result:
+    | { status: "pending" } // 시작만 기록됨: 결과를 쓰기 전에 앱이 종료
+    | { status: "done" }
+    | { status: "skipped"; reason: SkipReason }
+    | { status: "failed"; detail: string };
   bytes: number;
   undone: boolean;
 };
@@ -231,19 +252,30 @@ type RunSummary = {
   done: number;
   skipped: number;
   failed: number;
-  reclaimedBytes: number;
+  reclaimedBytes: number; // 휴지통으로 보낸 용량. 보관 폴더 이동은 포함하지 않는다
 };
 
 type Run = {
   id: string;
-  startedAt: string;
-  finishedAt: string | null; // null = 비정상 종료
+  startedMs: number;
+  finishedMs: number | null; // null = 비정상 종료
   cancelled: boolean;
-  directories: { directoryId: string; path: string; summary: RunSummary }[];
+  directories: {
+    directoryId: string;
+    alias: string;
+    path: string;
+    summary: RunSummary;
+  }[];
+  undoable: number; // 되돌릴 수 있는 이동의 수
+  trashed: number; // 휴지통으로 보낸 파일 수 (앱에서 되돌릴 수 없음)
+  undoneMs: number | null;
 };
+
+type RunReport = { run: Run; problems: JournalEntry[] }; // problems = 건너뜀·실패 항목
 ```
 
 - `history/index.json`에는 `Run` 목록을, `<runId>.jsonl`에는 `JournalEntry`를 한 줄씩 기록한다.
+- 파일을 건드리는 변경은 수행 **전에** `pending` 줄을 쓰고, 수행 뒤 같은 `seq`로 결과 줄을 한 번 더 쓴다. 읽을 때는 같은 `seq`의 마지막 줄이 이긴다. 되돌리기는 `pending`으로 남은 이동도 실제로 옮겨졌으면 되돌린다(NFR-0000-03).
 - 일괄 실행 1회가 `Run` 하나다(FR-0006-24). 되돌리기는 `Run` 전체 또는 `directoryId` 단위로 한다.
 - 되돌리기는 `done` 상태인 `move`를 역순으로 되돌리고, 그 실행이 만든 빈 폴더를 제거한다. `trash`는 되돌리지 않고 OS 휴지통 복원을 안내한다(FR-0000-05).
 - 보존: 최근 30일 또는 100건 중 큰 쪽(PRD-0000 Q3).

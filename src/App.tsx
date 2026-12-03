@@ -1,21 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "./api";
+import type { DirectoryView } from "./api";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ko } from "./i18n/ko";
-import type { DirectoryView } from "./api";
-import { DirectoryBrowserPage } from "./pages/DirectoryBrowserPage";
+import { CleanupFlow } from "./pages/CleanupFlow";
 import { DirectoriesPage } from "./pages/DirectoriesPage";
+import { DirectoryBrowserPage } from "./pages/DirectoryBrowserPage";
+import { HistoryPage } from "./pages/HistoryPage";
 import { PresetsPage } from "./pages/PresetsPage";
 import "./styles.css";
 
-type Page = "directories" | "presets";
+type Page = "directories" | "presets" | "history";
 
-const PAGES: Page[] = ["directories", "presets"];
+const PAGES: Page[] = ["directories", "presets", "history"];
 
 function App() {
   const [page, setPage] = useState<Page>("directories");
   const [leavingTo, setLeavingTo] = useState<Page | null>(null);
   const [browsing, setBrowsing] = useState<DirectoryView | null>(null);
+  /** 정리 흐름(살펴보기 → 미리보기 → 실행 → 결과)이 진행 중인 디렉터리. */
+  const [cleaning, setCleaning] = useState<string[] | null>(null);
+  const [historyRunId, setHistoryRunId] = useState<string | null>(null);
   const [version, setVersion] = useState<string | null>(null);
   const dirty = useRef(false);
   const onDirtyChange = useCallback((value: boolean) => {
@@ -34,8 +39,15 @@ function App() {
       setBrowsing(null);
       return;
     }
+    if (target !== "history") setHistoryRunId(null);
     if (dirty.current) setLeavingTo(target);
     else setPage(target);
+  }
+
+  function showRun(runId: string) {
+    setCleaning(null);
+    setHistoryRunId(runId);
+    setPage("history");
   }
 
   return (
@@ -48,6 +60,8 @@ function App() {
             type="button"
             className={item === page ? "nav-item selected" : "nav-item"}
             aria-current={item === page ? "page" : undefined}
+            // 정리 흐름 중에는 다른 화면으로 이동하지 않는다.
+            disabled={cleaning !== null}
             onClick={() => navigate(item)}
           >
             {ko.nav[item]}
@@ -56,16 +70,32 @@ function App() {
         {version !== null && <div className="version">v{version}</div>}
       </nav>
       <main>
-        {page === "directories" && browsing === null && (
-          <DirectoriesPage onOpen={setBrowsing} />
+        {cleaning !== null && (
+          <CleanupFlow
+            directoryIds={cleaning}
+            onClose={() => setCleaning(null)}
+            onShowHistory={showRun}
+          />
         )}
-        {page === "directories" && browsing !== null && (
+        {cleaning === null && page === "directories" && browsing === null && (
+          <DirectoriesPage
+            onOpen={setBrowsing}
+            onClean={(directory) => setCleaning([directory.id])}
+            onShowRun={showRun}
+          />
+        )}
+        {cleaning === null && page === "directories" && browsing !== null && (
           <DirectoryBrowserPage
             directory={browsing}
             onBack={() => setBrowsing(null)}
           />
         )}
-        {page === "presets" && <PresetsPage onDirtyChange={onDirtyChange} />}
+        {cleaning === null && page === "presets" && (
+          <PresetsPage onDirtyChange={onDirtyChange} />
+        )}
+        {cleaning === null && page === "history" && (
+          <HistoryPage key={historyRunId} initialRunId={historyRunId} />
+        )}
       </main>
       {leavingTo !== null && (
         <ConfirmDialog

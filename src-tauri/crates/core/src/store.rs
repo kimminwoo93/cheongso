@@ -97,7 +97,7 @@ pub fn import_preset(source: &Path) -> Result<Preset, CoreError> {
 
 /// 파일이 없으면 `None`. 읽을 수 없거나 형식이 맞지 않으면 오류다.
 /// 손상된 파일을 빈 데이터로 취급하면 다음 저장 때 덮어써 버리므로 오류로 알린다.
-fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, CoreError> {
+pub(crate) fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, CoreError> {
     let name = path.display().to_string();
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -121,7 +121,7 @@ fn check_version(value: &Value) -> Result<(), CoreError> {
     }
 }
 
-fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), CoreError> {
+pub(crate) fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), CoreError> {
     let name = path.display().to_string();
     let fail = |e: std::io::Error| CoreError::storage(&name, e);
     let json = serde_json::to_vec_pretty(value).map_err(|e| CoreError::storage(&name, e))?;

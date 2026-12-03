@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::error::CoreError;
 use crate::guard::{self, Policy, Rejection, Relation};
 use crate::model::{Category, Directory, DirectoryEdit, DirectoryStats, DirectoryView, Preset};
+use crate::plan::Target;
 use crate::preset;
 use crate::scan;
 use crate::store::{self, Store};
@@ -50,6 +51,7 @@ impl Library {
             .map(|directory| DirectoryView {
                 status: guard::status(&directory.path),
                 directory: directory.clone(),
+                last_run: None,
             })
             .collect()
     }
@@ -138,6 +140,23 @@ impl Library {
     pub fn directory_stats(&self, id: &str) -> Result<DirectoryStats, CoreError> {
         let directory = self.directory(id)?;
         stats_of(&directory.path, directory.include_subdirs)
+    }
+
+    /// 계획을 만들 대상. 디렉터리마다 연결된 프리셋을 함께 돌려준다.
+    pub fn targets(&self, ids: &[String]) -> Result<Vec<Target>, CoreError> {
+        // 같은 디렉터리가 두 번 들어오면 한 번만 다룬다. 계획의 편집은 디렉터리 ID로 찾기 때문이다.
+        let mut seen = std::collections::HashSet::new();
+        ids.iter()
+            .filter(|id| seen.insert(id.as_str()))
+            .map(|id| {
+                let directory = self.directory(id)?.clone();
+                let preset = directory
+                    .preset_id
+                    .as_deref()
+                    .and_then(|preset_id| self.preset(preset_id).ok());
+                Ok(Target { directory, preset })
+            })
+            .collect()
     }
 
     /// 내용 보기에 필요한 것: 디렉터리의 경로와 종류 판단에 쓸 범주. (PRD-0007)

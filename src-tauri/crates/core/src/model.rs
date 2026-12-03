@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::guard::DirectoryStatus;
+use crate::history::LastRun;
 
 /// 사용자가 등록한 정리 대상 디렉터리.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -25,6 +26,8 @@ pub struct DirectoryView {
     #[serde(flatten)]
     pub directory: Directory,
     pub status: DirectoryStatus,
+    /// 마지막으로 끝난 실행. 커맨드 계층이 실행 이력에서 채운다. (FR-0002-05)
+    pub last_run: Option<LastRun>,
 }
 
 /// 사용자가 고칠 수 있는 디렉터리 항목.

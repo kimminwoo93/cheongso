@@ -5,6 +5,8 @@ import type {
   DedupeKeep,
   DirectoryStatus,
   Exclusion,
+  SkipDirectory,
+  SkipReason,
   InvalidReason,
   NameMatch,
   Rejection,
@@ -12,7 +14,7 @@ import type {
 
 export const ko = {
   appName: "청소",
-  nav: { directories: "디렉터리", presets: "프리셋" },
+  nav: { directories: "디렉터리", presets: "프리셋", history: "이력" },
   common: {
     cancel: "취소",
     confirm: "확인",
@@ -43,6 +45,81 @@ export const ko = {
       "아래 디렉터리와 포함 관계입니다. 함께 정리하면 같은 파일이 두 번 처리될 수 있습니다. 그래도 추가할까요?",
     addAnyway: "그래도 추가",
     aliasLabel: "표시 이름",
+  },
+  clean: {
+    run: "정리",
+    needsPreset: "프리셋을 먼저 연결하세요",
+    lastRun: (when: string, done: string) =>
+      `마지막 실행: ${when} · ${done}건 정리`,
+    lastRunNone: "마지막 실행: 없음",
+    reclaimed: (size: string) => `${size} 확보`,
+    scanning: "살펴보는 중",
+    scanFiles: (count: string) => `파일 ${count}개 확인`,
+    hashing: (done: string, total: string) => `내용 비교 ${done} / ${total}`,
+    cancel: "취소",
+    cancelling: "취소하는 중…",
+    planTitle: "정리 계획",
+    dedupeTitle: "중복 파일 제거",
+    toTrash: (count: string) => `${count}개 파일을 휴지통으로`,
+    toArchive: (count: string, folder: string) =>
+      `${count}개 파일을 보관 폴더(${folder})로`,
+    reclaim: (size: string) => `${size} 확보 예상`,
+    groupTitle: (name: string, others: string, size: string) =>
+      `${name} 외 ${others}개 · 각 ${size}`,
+    groupLabel: (name: string) => `${name} 그룹 정리`,
+    keepLabel: (name: string) => `${name} 남기기`,
+    keep: "남김",
+    trash: "휴지통",
+    archive: "보관",
+    nothing: "정리할 항목이 없습니다.",
+    includeDirectory: (alias: string) => `${alias} 포함`,
+    moreGroups: (count: string) => `그룹 ${count}개 더 보기`,
+    close: "닫기",
+    execute: (count: string) => `${count}건 실행`,
+    running: "정리하는 중",
+    undoing: "되돌리는 중",
+    finished: "정리 완료",
+    stopped: "정리 중단됨",
+    resultSummary: (done: string, skipped: string, failed: string) =>
+      `${done}건 정리 · ${skipped}건 건너뜀 · ${failed}건 실패`,
+    problems: (count: string) => `문제 ${count}건`,
+    skippedLabel: "건너뜀",
+    failedLabel: "실패",
+    showHistory: "이력에서 보기",
+    undo: "되돌리기",
+    done: "완료",
+    undone: (count: string) => `${count}건을 원래 위치로 되돌렸습니다.`,
+    undoProblems: (count: string) => `${count}건은 되돌리지 못했습니다.`,
+    trashedHint: (count: string) =>
+      `휴지통으로 보낸 ${count}개는 앱에서 되돌릴 수 없습니다. 휴지통에서 직접 복원하세요.`,
+    skipDirectory: {
+      noPreset: "건너뜀: 프리셋 없음",
+      unavailable: "건너뜀: 디렉터리를 읽을 수 없음",
+      noTasks: "건너뜀: 이 프리셋에서 지금 실행할 수 있는 작업이 없음",
+    } satisfies Record<SkipDirectory, string>,
+    skipReason: {
+      missing: "스캔 이후 파일이 사라짐",
+      changed: "스캔 이후 파일이 변경됨",
+      keepChanged: "남기기로 한 파일이 사라지거나 변경되어 제거하지 않음",
+      targetExists: "옮길 자리에 이미 다른 파일이 있음",
+    } satisfies Record<SkipReason, string>,
+  },
+  history: {
+    title: "이력",
+    empty: "아직 실행한 정리가 없습니다.",
+    select: "실행을 선택하세요.",
+    runSummary: (directories: string, done: string) =>
+      `${directories} · ${done}건`,
+    undoneBadge: "되돌림",
+    partlyUndoneBadge: "일부 되돌림",
+    stoppedBadge: "중단됨",
+    unfinishedBadge: "비정상 종료",
+    undoAll: "전체 되돌리기",
+    undoTitle: (count: string) => `${count}건을 원래 위치로 되돌릴까요?`,
+    actions: { move: "이동", trash: "휴지통", createDir: "폴더 생성" },
+    undoneEntry: "되돌림",
+    pendingEntry: "결과 확인 안 됨 (실행 도중 종료)",
+    moreEntries: (count: string) => `외 ${count}건`,
   },
   browser: {
     back: "디렉터리",
@@ -232,6 +309,16 @@ export function describeError(error: unknown): string {
       return `디렉터리를 읽을 수 없습니다. (${e.detail})`;
     case "outsideDirectory":
       return "등록한 디렉터리 밖의 경로는 볼 수 없습니다.";
+    case "planNotFound":
+      return "정리 계획을 찾을 수 없습니다. 다시 살펴봐 주세요.";
+    case "runNotFound":
+      return "실행 이력을 찾을 수 없습니다.";
+    case "invalidEdit":
+      return "적용할 수 없는 변경입니다. 그룹마다 파일을 하나 이상 남겨야 합니다.";
+    case "busy":
+      return "다른 정리 작업이 진행 중입니다.";
+    case "cancelled":
+      return "취소했습니다.";
     case "presetNotFound":
       return "프리셋을 찾을 수 없습니다.";
     case "builtInReadOnly":

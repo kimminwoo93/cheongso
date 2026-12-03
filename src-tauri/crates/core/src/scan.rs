@@ -1,11 +1,15 @@
 //! 디렉터리 순회와 기본 제외 규칙. 파일을 변경하지 않는다. (FR-0000-08/10)
 
-use std::fs::{self, DirEntry, FileType};
+use std::fs::{self, DirEntry, FileType, Metadata};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 
+use crate::error::CoreError;
+use crate::job::{Job, Progress, Stage};
 use crate::model::DirectoryStats;
 
 /// 다운로드 중인 임시 파일의 확장자.
@@ -35,9 +39,89 @@ pub fn exclusion(entry: &DirEntry, file_type: FileType) -> Option<Exclusion> {
     }
 }
 
+/// 정리 작업의 대상이 되는 파일 하나.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEntry {
+    pub path: PathBuf,
+    /// NFC로 정규화한 파일명. (NFR-0000-07)
+    pub name: String,
+    pub size: u64,
+    /// 수정 시각 (유닉스 시각, 밀리초).
+    pub modified_ms: i64,
+    pub created_ms: Option<i64>,
+}
+
+impl FileEntry {
+    /// 파일이 스캔 시점 그대로인지 확인한다. (FR-0004-21)
+    pub fn is_intact(&self) -> bool {
+        fs::symlink_metadata(&self.path).is_ok_and(|m| {
+            m.is_file()
+                && m.len() == self.size
+                && m.modified().is_ok_and(|t| millis(t) == self.modified_ms)
+        })
+    }
+}
+
+pub fn millis(time: SystemTime) -> i64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(elapsed) => elapsed.as_millis() as i64,
+        Err(before) => -(before.duration().as_millis() as i64),
+    }
+}
+
+pub fn now_ms() -> i64 {
+    millis(SystemTime::now())
+}
+
 /// 작업 대상이 되는 파일의 수와 용량을 센다. (FR-0002-11)
 pub fn stats(root: &Path, include_subdirs: bool) -> io::Result<DirectoryStats> {
     let mut total = DirectoryStats::default();
+    walk(root, include_subdirs, &[], &mut |_, metadata| {
+        total.files += 1;
+        total.bytes += metadata.len();
+        true
+    })?;
+    Ok(total)
+}
+
+/// 작업 대상이 되는 파일을 모은다. `skip_dirs`는 들어가지 않을 폴더(보관 폴더 등)다.
+pub fn collect(
+    root: &Path,
+    include_subdirs: bool,
+    skip_dirs: &[PathBuf],
+    job: &Job,
+    label: &str,
+) -> Result<Vec<FileEntry>, CoreError> {
+    let mut files = Vec::new();
+    let result = walk(root, include_subdirs, skip_dirs, &mut |entry, metadata| {
+        let Ok(modified) = metadata.modified() else {
+            return true;
+        };
+        files.push(FileEntry {
+            path: entry.path(),
+            name: entry.file_name().to_string_lossy().nfc().collect(),
+            size: metadata.len(),
+            modified_ms: millis(modified),
+            created_ms: metadata.created().ok().map(millis),
+        });
+        job.report(Progress::new(Stage::Scan, label).count(files.len() as u64, 0));
+        !job.is_cancelled()
+    });
+    job.check()?;
+    result.map_err(|e| CoreError::DirectoryUnavailable {
+        detail: e.to_string(),
+    })?;
+    Ok(files)
+}
+
+/// 제외 규칙을 적용하며 파일을 순회한다. `visit`이 false를 돌려주면 멈춘다.
+fn walk(
+    root: &Path,
+    include_subdirs: bool,
+    skip_dirs: &[PathBuf],
+    visit: &mut dyn FnMut(&DirEntry, &Metadata) -> bool,
+) -> io::Result<()> {
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
         let entries = match fs::read_dir(&dir) {
@@ -54,18 +138,22 @@ pub fn stats(root: &Path, include_subdirs: bool) -> io::Result<DirectoryStats> {
                 continue;
             }
             if file_type.is_dir() {
-                if include_subdirs && !has_extension(&entry, &PACKAGE_EXTENSIONS) {
-                    pending.push(entry.path());
+                let path = entry.path();
+                if include_subdirs
+                    && !has_extension(&entry, &PACKAGE_EXTENSIONS)
+                    && !skip_dirs.contains(&path)
+                {
+                    pending.push(path);
                 }
             } else if file_type.is_file()
                 && let Ok(metadata) = entry.metadata()
+                && !visit(&entry, &metadata)
             {
-                total.files += 1;
-                total.bytes += metadata.len();
+                return Ok(());
             }
         }
     }
-    Ok(total)
+    Ok(())
 }
 
 fn has_extension(entry: &DirEntry, extensions: &[&str]) -> bool {
@@ -138,6 +226,38 @@ mod tests {
         std::os::unix::fs::symlink(temp.path().join("a.txt"), temp.path().join("link.txt"))
             .unwrap();
         assert_eq!(stats(temp.path(), false).unwrap().files, 1);
+    }
+
+    #[test]
+    fn collect_returns_entries_and_honours_skipped_folders() {
+        let temp = tree();
+        fs::create_dir_all(temp.path().join("_보관")).unwrap();
+        fs::write(temp.path().join("_보관/old.txt"), "1").unwrap();
+        let skip = [temp.path().join("_보관")];
+
+        let mut files = collect(temp.path(), true, &skip, &Job::silent(), "t").unwrap();
+        files.sort_by(|a, b| a.name.cmp(&b.name));
+
+        let names: Vec<_> = files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["a.txt", "b.txt"]);
+        assert_eq!(files[0].size, 5);
+        assert!(files[0].is_intact());
+
+        fs::write(&files[0].path, "changed!").unwrap();
+        assert!(!files[0].is_intact());
+        fs::remove_file(&files[1].path).unwrap();
+        assert!(!files[1].is_intact());
+    }
+
+    #[test]
+    fn collect_stops_when_cancelled() {
+        let temp = tree();
+        let job = Job::silent();
+        job.cancel();
+        assert_eq!(
+            collect(temp.path(), true, &[], &job, "t"),
+            Err(CoreError::Cancelled)
+        );
     }
 
     #[test]

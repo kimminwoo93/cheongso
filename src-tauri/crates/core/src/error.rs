@@ -28,6 +28,19 @@ pub enum CoreError {
     OutsideDirectory,
     #[error("preset not found")]
     PresetNotFound,
+    /// 미리보기 계획이 없다. 이미 실행했거나 폐기했다.
+    #[error("plan not found")]
+    PlanNotFound,
+    #[error("run not found")]
+    RunNotFound,
+    /// 계획에 적용할 수 없는 편집. (예: 그룹의 파일을 모두 제거 대상으로 지정)
+    #[error("invalid plan edit")]
+    InvalidEdit,
+    /// 다른 스캔이나 실행이 진행 중이다. (NFR-0006-02)
+    #[error("another job is running")]
+    Busy,
+    #[error("cancelled")]
+    Cancelled,
     #[error("built-in presets are read-only")]
     BuiltInReadOnly,
     #[error("alias must not be empty")]

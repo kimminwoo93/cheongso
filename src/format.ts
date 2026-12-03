@@ -19,6 +19,13 @@ export function formatDate(ms: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+/** 로컬 시간대 기준 "2026-11-12 18:20" */
+export function formatDateTime(ms: number): string {
+  const date = new Date(ms);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${formatDate(ms)} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 export function formatCount(count: number): string {
   return count.toLocaleString("ko-KR");
 }

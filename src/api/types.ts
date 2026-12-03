@@ -11,7 +11,129 @@ export type Directory = {
   includeSubdirs: boolean;
 };
 
-export type DirectoryView = Directory & { status: DirectoryStatus };
+export type DirectoryView = Directory & {
+  status: DirectoryStatus;
+  /** 마지막으로 끝난 실행. */
+  lastRun: LastRun | null;
+};
+
+export type RunSummary = {
+  done: number;
+  skipped: number;
+  failed: number;
+  /** 휴지통으로 보내 확보한 용량. */
+  reclaimedBytes: number;
+};
+
+export type LastRun = {
+  runId: string;
+  finishedMs: number;
+  summary: RunSummary;
+};
+
+/** 정리 작업의 대상이 되는 파일 하나. */
+export type FileEntry = {
+  path: string;
+  name: string;
+  size: number;
+  modifiedMs: number;
+  createdMs: number | null;
+};
+
+export type DuplicateGroup = {
+  id: string;
+  size: number;
+  files: FileEntry[];
+  /** 남길 파일의 경로. 항상 하나 이상. */
+  keep: string[];
+  included: boolean;
+};
+
+export type SkipDirectory = "noPreset" | "unavailable" | "noTasks";
+
+export type DirectoryPlan = {
+  directoryId: string;
+  alias: string;
+  path: string;
+  skipped: SkipDirectory | null;
+  included: boolean;
+  dedupe: { removal: Removal; groups: DuplicateGroup[] } | null;
+};
+
+/** 변경 계획. 원본은 코어가 갖고, UI는 편집만 보낸다. */
+export type Plan = {
+  id: string;
+  createdMs: number;
+  directories: DirectoryPlan[];
+};
+
+export type PlanEdit =
+  | { kind: "directory"; directoryId: string; included: boolean }
+  | { kind: "group"; directoryId: string; groupId: string; included: boolean }
+  | { kind: "keep"; directoryId: string; groupId: string; keep: string[] };
+
+export type Progress = {
+  stage: "scan" | "hash" | "execute" | "undo";
+  directory: string;
+  done: number;
+  total: number;
+  bytesDone: number;
+  bytesTotal: number;
+  current: string | null;
+};
+
+export type Action =
+  | { kind: "move"; from: string; to: string }
+  | { kind: "trash"; path: string }
+  | { kind: "createDir"; path: string };
+
+export type SkipReason = "missing" | "changed" | "keepChanged" | "targetExists";
+
+export type Outcome =
+  /** 결과를 기록하기 전에 앱이 종료됐다. */
+  | { status: "pending" }
+  | { status: "done" }
+  | { status: "skipped"; reason: SkipReason }
+  | { status: "failed"; detail: string };
+
+export type JournalEntry = {
+  seq: number;
+  directoryId: string;
+  task: "dedupe";
+  action: Action;
+  result: Outcome;
+  bytes: number;
+  undone: boolean;
+};
+
+export type RunDirectory = {
+  directoryId: string;
+  alias: string;
+  path: string;
+  summary: RunSummary;
+};
+
+export type Run = {
+  id: string;
+  startedMs: number;
+  /** null이면 비정상 종료. */
+  finishedMs: number | null;
+  cancelled: boolean;
+  directories: RunDirectory[];
+  /** 되돌릴 수 있는 변경(이동)의 수. */
+  undoable: number;
+  /** 휴지통으로 보낸 파일 수. 앱에서 되돌릴 수 없다. */
+  trashed: number;
+  undoneMs: number | null;
+};
+
+export type RunReport = { run: Run; problems: JournalEntry[] };
+
+export type UndoReport = {
+  run: Run;
+  restored: number;
+  problems: { path: string; result: Outcome }[];
+};
 
 export type DirectoryEdit = Pick<
   Directory,
@@ -132,6 +254,11 @@ export type ApiError =
   | { code: "directoryUnavailable"; detail: string }
   | { code: "outsideDirectory" }
   | { code: "presetNotFound" }
+  | { code: "planNotFound" }
+  | { code: "runNotFound" }
+  | { code: "invalidEdit" }
+  | { code: "busy" }
+  | { code: "cancelled" }
   | { code: "builtInReadOnly" }
   | { code: "invalidAlias" }
   | { code: "invalidPreset"; field: string; reason: InvalidReason }

@@ -3,7 +3,6 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 
@@ -86,10 +85,7 @@ pub fn list(
             extension,
             category,
             size: metadata.as_ref().filter(|_| !is_folder).map(|m| m.len()),
-            modified_ms: metadata
-                .and_then(|m| m.modified().ok())
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map(|elapsed| elapsed.as_millis() as i64),
+            modified_ms: metadata.and_then(|m| m.modified().ok()).map(scan::millis),
             excluded,
         });
     }

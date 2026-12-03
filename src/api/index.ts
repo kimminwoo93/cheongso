@@ -1,15 +1,22 @@
 // 코어 커맨드 호출. 컴포넌트는 invoke를 직접 부르지 않고 이 모듈만 쓴다.
 
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type {
   Directory,
   DirectoryEdit,
   DirectoryStats,
   DirectoryView,
+  JournalEntry,
   Listing,
+  Plan,
+  PlanEdit,
   Preset,
   PresetDefaults,
+  Progress,
+  Run,
+  RunReport,
+  UndoReport,
 } from "./types";
 
 export * from "./types";
@@ -48,6 +55,56 @@ export const openEntry = (id: string, location: string[]) =>
 
 export const revealEntry = (id: string, location: string[]) =>
   invoke<void>("browse_reveal", { id, location });
+
+/** 진행 상황을 받을 채널을 만든다. */
+function progressChannel(onProgress: (progress: Progress) => void) {
+  const channel = new Channel<Progress>();
+  channel.onmessage = onProgress;
+  return channel;
+}
+
+/** 디렉터리들을 스캔해 변경 계획을 만든다. 파일을 변경하지 않는다. */
+export const createPlan = (
+  ids: string[],
+  onProgress: (progress: Progress) => void,
+) =>
+  invoke<Plan>("plan_create", { ids, onProgress: progressChannel(onProgress) });
+
+/** 미리보기에서의 편집을 반영하고 바뀐 계획을 받는다. */
+export const updatePlan = (planId: string, edit: PlanEdit) =>
+  invoke<Plan>("plan_update", { planId, edit });
+
+export const discardPlan = (planId: string) =>
+  invoke<void>("plan_discard", { planId });
+
+export const executePlan = (
+  planId: string,
+  onProgress: (progress: Progress) => void,
+) =>
+  invoke<RunReport>("plan_execute", {
+    planId,
+    onProgress: progressChannel(onProgress),
+  });
+
+/** 진행 중인 스캔·실행·되돌리기를 취소한다. */
+export const cancelJob = () => invoke<void>("job_cancel");
+
+export const listHistory = () => invoke<Run[]>("history_list");
+
+export const historyEntries = (runId: string) =>
+  invoke<JournalEntry[]>("history_entries", { runId });
+
+/** 실행을 되돌린다. directoryId가 있으면 그 디렉터리만. */
+export const undoRun = (
+  runId: string,
+  directoryId: string | null,
+  onProgress: (progress: Progress) => void,
+) =>
+  invoke<UndoReport>("history_undo", {
+    runId,
+    directoryId,
+    onProgress: progressChannel(onProgress),
+  });
 
 export const listPresets = () => invoke<Preset[]>("preset_list");
 

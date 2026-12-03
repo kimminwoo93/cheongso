@@ -3,38 +3,114 @@
 //! 폴더·파일 선택 대화상자와 탐색기 열기는 이 계층에서 수행한다.
 //! WebView에는 파일 시스템이나 대화상자 권한을 주지 않는다. (FR-0001-06)
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use cheongso_core::browse::{self, Listing};
+use cheongso_core::execute::{self, RunReport, SystemTrash};
 use cheongso_core::guard::Policy;
+use cheongso_core::history::{History, JournalEntry, Run, UndoReport};
+use cheongso_core::job::{Job, Progress};
 use cheongso_core::library::stats_of;
 use cheongso_core::model::{
     ClassifySettings, DedupeSettings, Directory, DirectoryEdit, DirectoryStats, DirectoryView,
     Preset, VersionSettings,
 };
-use cheongso_core::{CoreError, Library, preset};
+use cheongso_core::plan::{self, Plan, PlanEdit};
+use cheongso_core::{CoreError, HashCache, Library, preset};
+use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
-/// 앱 데이터를 열지 못했으면 그 오류를 보관해 모든 커맨드가 같은 오류를 돌려주게 한다.
-struct AppState(Mutex<Result<Library, CoreError>>);
+struct AppState {
+    /// 앱 데이터를 열지 못했으면 그 오류를 보관해 모든 커맨드가 같은 오류를 돌려주게 한다.
+    library: Mutex<Result<Library, CoreError>>,
+    data_dir: Result<PathBuf, CoreError>,
+    /// 미리보기 중인 계획. 계획의 원본은 여기에만 있고 UI는 ID와 편집만 보낸다.
+    plans: Mutex<HashMap<String, Plan>>,
+    jobs: Jobs,
+}
+
+impl AppState {
+    fn history(&self) -> CommandResult<History> {
+        Ok(History::new(self.data_dir.clone()?.join("history")))
+    }
+
+    fn plans(&self) -> std::sync::MutexGuard<'_, HashMap<String, Plan>> {
+        self.plans
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// 스캔·실행·되돌리기는 한 번에 하나만 돌린다. (NFR-0006-02)
+#[derive(Default)]
+struct Jobs {
+    running: AtomicBool,
+    cancel: Mutex<Arc<AtomicBool>>,
+}
+
+/// 작업이 끝나면(오류로 끝나도) 실행 중 표시를 푼다.
+struct JobGuard<'a>(&'a Jobs);
+
+impl Drop for JobGuard<'_> {
+    fn drop(&mut self) {
+        self.0.running.store(false, Ordering::SeqCst);
+    }
+}
+
+impl Jobs {
+    fn start(&self, on_progress: Channel<Progress>) -> CommandResult<(JobGuard<'_>, Job)> {
+        if self.running.swap(true, Ordering::SeqCst) {
+            return Err(CoreError::Busy);
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *self.cancel.lock().unwrap_or_else(|e| e.into_inner()) = cancelled.clone();
+        let job = Job::new(
+            cancelled,
+            Box::new(move |progress| {
+                let _ = on_progress.send(progress);
+            }),
+        );
+        Ok((JobGuard(self), job))
+    }
+
+    fn cancel(&self) {
+        self.cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .store(true, Ordering::Relaxed);
+    }
+}
 
 type CommandResult<T> = Result<T, CoreError>;
 
 fn with_library<T>(
-    state: &State<'_, AppState>,
+    state: &AppState,
     action: impl FnOnce(&mut Library) -> CommandResult<T>,
 ) -> CommandResult<T> {
     let mut guard = state
-        .0
+        .library
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     match guard.as_mut() {
         Ok(library) => action(library),
         Err(error) => Err(error.clone()),
     }
+}
+
+/// 오래 걸리는 작업을 별도 스레드에서 돌려 UI가 멈추지 않게 한다. (NFR-0000-01)
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> CommandResult<T> + Send + 'static,
+) -> CommandResult<T> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| CoreError::Storage {
+            detail: e.to_string(),
+        })?
 }
 
 #[tauri::command]
@@ -44,7 +120,14 @@ fn core_version() -> &'static str {
 
 #[tauri::command]
 fn directory_list(state: State<'_, AppState>) -> CommandResult<Vec<DirectoryView>> {
-    with_library(&state, |library| Ok(library.directories()))
+    let mut directories = with_library(&state, |library| Ok(library.directories()))?;
+    // 이력을 읽지 못해도 리스트는 보여준다.
+    if let Ok(mut last_runs) = state.history().and_then(|history| history.last_runs()) {
+        for view in &mut directories {
+            view.last_run = last_runs.remove(&view.directory.id);
+        }
+    }
+    Ok(directories)
 }
 
 #[tauri::command]
@@ -165,6 +248,96 @@ fn preset_list(state: State<'_, AppState>) -> CommandResult<Vec<Preset>> {
     with_library(&state, |library| Ok(library.presets()))
 }
 
+/// 디렉터리들을 스캔해 변경 계획을 만든다. 파일을 변경하지 않는다.
+#[tauri::command]
+async fn plan_create(
+    app: AppHandle,
+    ids: Vec<String>,
+    on_progress: Channel<Progress>,
+) -> CommandResult<Plan> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let (_guard, job) = state.jobs.start(on_progress)?;
+        let targets = with_library(&state, |library| library.targets(&ids))?;
+        let cache = HashCache::load(state.data_dir.clone()?.join("hash-cache.json"));
+        let plan = plan::create(&targets, &cache, &job)?;
+        // 미리보기는 한 번에 하나다. 이전 계획은 버린다.
+        let mut plans = state.plans();
+        plans.clear();
+        plans.insert(plan.id.clone(), plan.clone());
+        Ok(plan)
+    })
+    .await
+}
+
+/// 미리보기에서의 편집을 계획에 반영하고 바뀐 계획을 돌려준다.
+#[tauri::command]
+fn plan_update(state: State<'_, AppState>, plan_id: String, edit: PlanEdit) -> CommandResult<Plan> {
+    let mut plans = state.plans();
+    let plan = plans.get_mut(&plan_id).ok_or(CoreError::PlanNotFound)?;
+    plan.apply(edit)?;
+    Ok(plan.clone())
+}
+
+#[tauri::command]
+fn plan_discard(state: State<'_, AppState>, plan_id: String) {
+    state.plans().remove(&plan_id);
+}
+
+/// 계획을 실행한다. 계획은 한 번만 실행할 수 있다.
+#[tauri::command]
+async fn plan_execute(
+    app: AppHandle,
+    plan_id: String,
+    on_progress: Channel<Progress>,
+) -> CommandResult<RunReport> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let (_guard, job) = state.jobs.start(on_progress)?;
+        let history = state.history()?;
+        let plan = state
+            .plans()
+            .remove(&plan_id)
+            .ok_or(CoreError::PlanNotFound)?;
+        execute::run(&plan, &history, &SystemTrash, &job)
+    })
+    .await
+}
+
+/// 진행 중인 스캔·실행·되돌리기를 취소한다.
+#[tauri::command]
+fn job_cancel(state: State<'_, AppState>) {
+    state.jobs.cancel();
+}
+
+#[tauri::command]
+fn history_list(state: State<'_, AppState>) -> CommandResult<Vec<Run>> {
+    state.history()?.runs()
+}
+
+#[tauri::command]
+fn history_entries(state: State<'_, AppState>, run_id: String) -> CommandResult<Vec<JournalEntry>> {
+    state.history()?.entries(&run_id)
+}
+
+/// 실행을 되돌린다. `directory_id`가 있으면 그 디렉터리의 변경만 되돌린다.
+#[tauri::command]
+async fn history_undo(
+    app: AppHandle,
+    run_id: String,
+    directory_id: Option<String>,
+    on_progress: Channel<Progress>,
+) -> CommandResult<UndoReport> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let (_guard, job) = state.jobs.start(on_progress)?;
+        state
+            .history()?
+            .undo(&run_id, directory_id.as_deref(), &job)
+    })
+    .await
+}
+
 /// 작업을 새로 켤 때 쓰는 기본 설정.
 #[derive(serde::Serialize)]
 struct PresetDefaults {
@@ -246,14 +419,18 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let library = app
-                .path()
-                .app_data_dir()
-                .map_err(|e| CoreError::Storage {
-                    detail: e.to_string(),
-                })
+            let data_dir = app.path().app_data_dir().map_err(|e| CoreError::Storage {
+                detail: e.to_string(),
+            });
+            let library = data_dir
+                .clone()
                 .and_then(|dir| Library::open(dir, Policy::for_current_os()));
-            app.manage(AppState(Mutex::new(library)));
+            app.manage(AppState {
+                library: Mutex::new(library),
+                data_dir,
+                plans: Mutex::default(),
+                jobs: Jobs::default(),
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -276,6 +453,14 @@ pub fn run() {
             preset_delete,
             preset_export,
             preset_import,
+            plan_create,
+            plan_update,
+            plan_discard,
+            plan_execute,
+            job_cancel,
+            history_list,
+            history_entries,
+            history_undo,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

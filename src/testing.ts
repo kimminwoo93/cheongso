@@ -56,6 +56,7 @@ export function directory(change: Partial<DirectoryView> = {}): DirectoryView {
     presetId: null,
     includeSubdirs: false,
     status: "ok",
+    lastRun: null,
     ...change,
   };
 }

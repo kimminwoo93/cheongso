@@ -1,6 +1,6 @@
 # OMC 운영 상태 (프로젝트 스킬만 예외적으로 커밋)
-.omc/*
-!.omc/skills/
+**/.omc/*
+!**/.omc/skills/
 
 # 의존성 · 빌드 산출물
 node_modules/

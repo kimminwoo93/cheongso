@@ -5,7 +5,7 @@ import * as api from "../api";
 import type { DirectoryStats, DirectoryView, Preset } from "../api";
 import { isApiError } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import { formatBytes, formatCount } from "../format";
+import { formatBytes, formatCount, formatDateTime } from "../format";
 import { describeError, ko } from "../i18n/ko";
 
 const t = ko.directories;
@@ -19,9 +19,12 @@ type Pending =
 type Props = {
   /** 디렉터리의 내용 보기를 연다. (PRD-0007) */
   onOpen: (directory: DirectoryView) => void;
+  /** 이 디렉터리의 정리를 시작한다(살펴보기 → 미리보기). (FR-0002-09) */
+  onClean: (directory: DirectoryView) => void;
+  onShowRun: (runId: string) => void;
 };
 
-export function DirectoriesPage({ onOpen }: Props) {
+export function DirectoriesPage({ onOpen, onClean, onShowRun }: Props) {
   const [directories, setDirectories] = useState<DirectoryView[] | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [suggestions, setSuggestions] = useState<string[]>([]);
@@ -179,6 +182,8 @@ export function DirectoriesPage({ onOpen }: Props) {
               }}
               onUpdate={(change) => void update(directory, change)}
               onOpen={() => onOpen(directory)}
+              onClean={() => onClean(directory)}
+              onShowRun={onShowRun}
               onReveal={() => void run(() => api.revealDirectory(directory.id))}
               onRemove={() => setPending({ kind: "remove", directory })}
             />
@@ -250,6 +255,8 @@ type RowProps = {
   onRename: (alias: string | null) => void;
   onUpdate: (change: Partial<api.DirectoryEdit>) => void;
   onOpen: () => void;
+  onClean: () => void;
+  onShowRun: (runId: string) => void;
   onReveal: () => void;
   onRemove: () => void;
 };
@@ -263,6 +270,8 @@ function DirectoryRow({
   onRename,
   onUpdate,
   onOpen,
+  onClean,
+  onShowRun,
   onReveal,
   onRemove,
 }: RowProps) {
@@ -337,7 +346,36 @@ function DirectoryRow({
             </span>
           )}
         </div>
+        {!unavailable &&
+          (directory.lastRun === null ? (
+            <span className="muted">{ko.clean.lastRunNone}</span>
+          ) : (
+            <button
+              type="button"
+              className="link last-run"
+              onClick={() => onShowRun(directory.lastRun!.runId)}
+            >
+              {ko.clean.lastRun(
+                formatDateTime(directory.lastRun.finishedMs),
+                formatCount(directory.lastRun.summary.done),
+              )}
+              {directory.lastRun.summary.reclaimedBytes > 0 &&
+                ` · ${ko.clean.reclaimed(formatBytes(directory.lastRun.summary.reclaimedBytes))}`}
+            </button>
+          ))}
       </div>
+      {!unavailable && (
+        <button
+          type="button"
+          className="primary clean"
+          disabled={directory.presetId === null}
+          title={directory.presetId === null ? ko.clean.needsPreset : undefined}
+          aria-label={`${directory.alias} ${ko.clean.run}`}
+          onClick={onClean}
+        >
+          {ko.clean.run}
+        </button>
+      )}
       <details className="menu">
         <summary aria-label={`${directory.alias} ${t.menu}`}>⋯</summary>
         <div className="menu-items">
