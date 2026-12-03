@@ -1,0 +1,125 @@
+//! 디렉터리 순회와 기본 제외 규칙. 파일을 변경하지 않는다. (FR-0000-08/10)
+
+use std::fs::{self, DirEntry};
+use std::io;
+use std::path::Path;
+
+use crate::model::DirectoryStats;
+
+/// 다운로드 중인 임시 파일의 확장자.
+const PARTIAL_DOWNLOAD_EXTENSIONS: [&str; 4] = ["crdownload", "part", "download", "partial"];
+/// 내부를 들여다보지 않는 macOS 패키지 폴더의 확장자.
+const PACKAGE_EXTENSIONS: [&str; 5] = ["app", "bundle", "framework", "photoslibrary", "pkg"];
+
+/// 작업 대상이 되는 파일의 수와 용량을 센다. (FR-0002-11)
+pub fn stats(root: &Path, include_subdirs: bool) -> io::Result<DirectoryStats> {
+    let mut total = DirectoryStats::default();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            // 최상위는 오류로 알리고, 읽을 수 없는 하위 폴더는 건너뛴다.
+            Err(e) if dir == root => return Err(e),
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() || is_hidden(&entry) {
+                continue;
+            }
+            if file_type.is_dir() {
+                if include_subdirs && !has_extension(&entry, &PACKAGE_EXTENSIONS) {
+                    pending.push(entry.path());
+                }
+            } else if file_type.is_file()
+                && !has_extension(&entry, &PARTIAL_DOWNLOAD_EXTENSIONS)
+                && let Ok(metadata) = entry.metadata()
+            {
+                total.files += 1;
+                total.bytes += metadata.len();
+            }
+        }
+    }
+    Ok(total)
+}
+
+fn has_extension(entry: &DirEntry, extensions: &[&str]) -> bool {
+    entry
+        .path()
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| extensions.contains(&e.to_lowercase().as_str()))
+}
+
+fn is_hidden(entry: &DirEntry) -> bool {
+    if entry.file_name().to_string_lossy().starts_with('.') {
+        return true;
+    }
+    has_hidden_attribute(entry)
+}
+
+#[cfg(windows)]
+fn has_hidden_attribute(entry: &DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN: u32 = 0x2;
+    const SYSTEM: u32 = 0x4;
+    entry
+        .metadata()
+        .is_ok_and(|m| m.file_attributes() & (HIDDEN | SYSTEM) != 0)
+}
+
+#[cfg(not(windows))]
+fn has_hidden_attribute(_entry: &DirEntry) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn tree() -> TempDir {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        fs::write(root.join("a.txt"), "12345").unwrap();
+        fs::write(root.join(".hidden"), "123").unwrap();
+        fs::write(root.join("movie.mp4.crdownload"), "1234567").unwrap();
+        fs::create_dir_all(root.join("sub/.git")).unwrap();
+        fs::write(root.join("sub/b.txt"), "12").unwrap();
+        fs::write(root.join("sub/.git/config"), "1").unwrap();
+        fs::create_dir_all(root.join("Tool.app/Contents")).unwrap();
+        fs::write(root.join("Tool.app/Contents/Info.plist"), "1234").unwrap();
+        temp
+    }
+
+    #[test]
+    fn counts_only_top_level_files_by_default() {
+        let temp = tree();
+        let stats = stats(temp.path(), false).unwrap();
+        assert_eq!(stats, DirectoryStats { files: 1, bytes: 5 });
+    }
+
+    #[test]
+    fn recursion_skips_hidden_folders_and_packages() {
+        let temp = tree();
+        let stats = stats(temp.path(), true).unwrap();
+        assert_eq!(stats, DirectoryStats { files: 2, bytes: 7 });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_not_counted() {
+        let temp = tree();
+        std::os::unix::fs::symlink(temp.path().join("a.txt"), temp.path().join("link.txt"))
+            .unwrap();
+        assert_eq!(stats(temp.path(), false).unwrap().files, 1);
+    }
+
+    #[test]
+    fn missing_root_is_an_error() {
+        let temp = TempDir::new().unwrap();
+        assert!(stats(&temp.path().join("gone"), false).is_err());
+    }
+}

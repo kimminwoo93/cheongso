@@ -1,0 +1,180 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import * as api from "../api";
+import { builtInPreset, defaults, directory, userPreset } from "../testing";
+import { PresetsPage } from "./PresetsPage";
+
+vi.mock("../api", () => ({
+  listPresets: vi.fn(),
+  listDirectories: vi.fn(),
+  presetDefaults: vi.fn(),
+  savePreset: vi.fn(),
+  duplicatePreset: vi.fn(),
+  deletePreset: vi.fn(),
+  exportPreset: vi.fn(),
+  importPreset: vi.fn(),
+}));
+
+const mock = vi.mocked(api);
+
+beforeEach(() => {
+  mock.listPresets.mockResolvedValue([builtInPreset, userPreset]);
+  mock.listDirectories.mockResolvedValue([directory({ presetId: "p1" })]);
+  mock.presetDefaults.mockResolvedValue(defaults);
+  mock.savePreset.mockImplementation(async (preset) => preset);
+  mock.deletePreset.mockResolvedValue(["d1"]);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+
+const nameInput = () =>
+  screen.findByRole<HTMLInputElement>("textbox", { name: "이름" });
+const button = (name: string) =>
+  screen.getByRole<HTMLButtonElement>("button", { name });
+
+async function openUserPreset() {
+  render(<PresetsPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "내 프리셋" }));
+  expect((await nameInput()).value).toBe("내 프리셋");
+}
+
+test("기본 제공 프리셋은 수정할 수 없고 복제만 할 수 있다", async () => {
+  mock.duplicatePreset.mockResolvedValue({ ...userPreset, id: "p2" });
+
+  render(<PresetsPage />);
+
+  expect((await nameInput()).closest("fieldset")!.disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "저장" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "삭제" })).toBeNull();
+
+  fireEvent.click(button("복제"));
+  await waitFor(() =>
+    expect(mock.duplicatePreset).toHaveBeenCalledWith(
+      "builtin:downloads",
+      "다운로드 정리 (복사본)",
+    ),
+  );
+});
+
+test("변경이 없으면 저장할 수 없고, 고치면 바뀐 프리셋을 저장한다", async () => {
+  await openUserPreset();
+  expect(button("저장").disabled).toBe(true);
+
+  fireEvent.change(await nameInput(), { target: { value: "바꾼 이름" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "② 파일 최신화" }));
+  expect(screen.getByLabelText("저장하지 않은 변경이 있습니다")).toBeTruthy();
+  fireEvent.click(button("저장"));
+
+  await waitFor(() =>
+    expect(mock.savePreset).toHaveBeenCalledWith({
+      ...userPreset,
+      name: "바꾼 이름",
+      versions: defaults.versions,
+    }),
+  );
+});
+
+test("저장이 거부되면 어느 항목이 왜 잘못됐는지 알린다", async () => {
+  mock.savePreset.mockRejectedValue({
+    code: "invalidPreset",
+    field: "classify.rules[0].target",
+    reason: "escapesDirectory",
+  });
+  await openUserPreset();
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "③ 파일 자동 분류" }));
+  fireEvent.click(button("+ 규칙 추가"));
+  fireEvent.change(screen.getByRole("textbox", { name: "규칙 1 대상 폴더" }), {
+    target: { value: "../밖" },
+  });
+  fireEvent.click(button("저장"));
+
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "③ 파일 자동 분류 › 규칙 1번 › 대상 폴더: 대상 디렉터리를 벗어나는 경로(. 또는 ..)는 쓸 수 없습니다.",
+  );
+  expect(mock.savePreset.mock.calls[0][0].classify?.rules[0]).toEqual({
+    id: "",
+    conditions: [{ kind: "category", name: "문서" }],
+    target: "../밖",
+  });
+});
+
+test("규칙의 대상 폴더에 변수를 넣고 순서를 바꾼다", async () => {
+  await openUserPreset();
+  fireEvent.click(screen.getByRole("checkbox", { name: "③ 파일 자동 분류" }));
+  fireEvent.click(button("+ 규칙 추가"));
+  fireEvent.change(screen.getByRole("textbox", { name: "규칙 1 대상 폴더" }), {
+    target: { value: "사진/" },
+  });
+  fireEvent.click(button("{연도}"));
+  fireEvent.click(button("+ 규칙 추가"));
+  fireEvent.click(button("규칙 2 위로"));
+  fireEvent.click(button("저장"));
+
+  await waitFor(() => expect(mock.savePreset).toHaveBeenCalled());
+  const rules = mock.savePreset.mock.calls[0][0].classify!.rules;
+  expect(rules.map((rule) => rule.target)).toEqual(["", "사진/{연도}"]);
+});
+
+test("저장하지 않은 변경이 있으면 다른 프리셋으로 가기 전에 확인한다", async () => {
+  await openUserPreset();
+  fireEvent.change(await nameInput(), { target: { value: "바꾼 이름" } });
+
+  fireEvent.click(button("다운로드 정리기본"));
+  const dialog = screen.getByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
+  expect((await nameInput()).value).toBe("바꾼 이름");
+
+  fireEvent.click(button("다운로드 정리기본"));
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "버리기" }),
+  );
+  expect((await nameInput()).value).toBe("다운로드 정리");
+  expect(mock.savePreset).not.toHaveBeenCalled();
+});
+
+test("삭제 전에 연결된 디렉터리를 알리고 확인을 받는다", async () => {
+  await openUserPreset();
+  expect(screen.getByText("사용 중: 다운로드")).toBeTruthy();
+
+  fireEvent.click(button("삭제"));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByText("다운로드")).toBeTruthy();
+  expect(mock.deletePreset).not.toHaveBeenCalled();
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "삭제" }));
+  await waitFor(() => expect(mock.deletePreset).toHaveBeenCalledWith("p1"));
+});
+
+test("모든 작업을 끄면 아무 작업도 하지 않는다고 경고한다", async () => {
+  await openUserPreset();
+  fireEvent.click(screen.getByRole("checkbox", { name: "① 중복 파일 제거" }));
+  expect(
+    screen.getByText("이 프리셋은 아무 작업도 하지 않습니다."),
+  ).toBeTruthy();
+});
+
+test("새 프리셋은 저장 전까지 저장되지 않은 상태다", async () => {
+  render(<PresetsPage />);
+  await nameInput();
+  fireEvent.click(button("+ 새 프리셋"));
+
+  expect((await nameInput()).value).toBe("새 프리셋");
+  expect(button("저장").disabled).toBe(false);
+  fireEvent.click(button("저장"));
+  await waitFor(() =>
+    expect(mock.savePreset).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "", name: "새 프리셋" }),
+    ),
+  );
+});

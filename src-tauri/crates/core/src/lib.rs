@@ -3,6 +3,17 @@
 //! 이 크레이트는 Tauri와 UI에 의존하지 않는다. 앱은 얇은 커맨드 계층을 통해
 //! 이 크레이트를 호출하고, 로직은 UI 없이 `cargo test`로 검증한다. (FR-0001-02)
 
+pub mod error;
+pub mod guard;
+pub mod library;
+pub mod model;
+pub mod preset;
+pub mod scan;
+mod store;
+
+pub use error::CoreError;
+pub use library::Library;
+
 /// 코어 크레이트의 버전.
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")

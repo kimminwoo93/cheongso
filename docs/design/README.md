@@ -4,12 +4,12 @@ PRD가 정한 "무엇"을 "어떻게" 구현할지 기록한다. 근거 PRD가 `
 
 ## 문서
 
-| 문서                                                           | 내용                                              | 상태  |
-| -------------------------------------------------------------- | ------------------------------------------------- | ----- |
-| [architecture.md](architecture.md)                             | 계층, 처리 흐름, 코어 모듈, 커맨드·이벤트         | Draft |
-| [data-model.md](data-model.md)                                 | 디렉터리·프리셋·계획·실행 이력의 타입과 저장 형식 | Draft |
-| [adr/0001-tauri-stack.md](adr/0001-tauri-stack.md)             | Tauri 2 + React + TypeScript                      | 채택  |
-| [adr/0002-json-file-storage.md](adr/0002-json-file-storage.md) | 앱 데이터는 JSON 파일로 저장                      | 채택  |
+| 문서                                                           | 내용                                              | 상태     |
+| -------------------------------------------------------------- | ------------------------------------------------- | -------- |
+| [architecture.md](architecture.md)                             | 계층, 처리 흐름, 코어 모듈, 커맨드·이벤트         | Approved |
+| [data-model.md](data-model.md)                                 | 디렉터리·프리셋·계획·실행 이력의 타입과 저장 형식 | Approved |
+| [adr/0001-tauri-stack.md](adr/0001-tauri-stack.md)             | Tauri 2 + React + TypeScript                      | 채택     |
+| [adr/0002-json-file-storage.md](adr/0002-json-file-storage.md) | 앱 데이터는 JSON 파일로 저장                      | 채택     |
 
 기능별 상세 설계가 필요하면 `features/NNNN-title.md`로 추가한다. 번호는 근거 PRD 번호와 맞춘다.
 

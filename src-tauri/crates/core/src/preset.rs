@@ -1,0 +1,565 @@
+//! 프리셋의 기본값, 정리(normalize), 검증. (PRD-0002 4.2)
+
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::error::CoreError;
+use crate::model::*;
+
+/// 분류 대상 폴더 경로에 쓸 수 있는 변수. (FR-0005-11/13)
+pub const VARIABLES: [&str; 5] = ["연도", "월", "일", "확장자", "범주"];
+
+pub const BUILT_IN_DOWNLOADS: &str = "builtin:downloads";
+pub const BUILT_IN_VERSIONS: &str = "builtin:versions";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InvalidReason {
+    Empty,
+    /// 절대 경로는 쓸 수 없다.
+    Absolute,
+    /// `.`이나 `..`으로 대상 디렉터리를 벗어난다.
+    EscapesDirectory,
+    ForbiddenCharacter,
+    /// Windows 예약 이름 (CON, NUL 등).
+    ReservedName,
+    UnknownVariable,
+    UnknownCategory,
+    DuplicateName,
+    NoConditions,
+    InvalidRange,
+}
+
+pub fn is_built_in(id: &str) -> bool {
+    id == BUILT_IN_DOWNLOADS || id == BUILT_IN_VERSIONS
+}
+
+/// 기본 제공 프리셋. 수정할 수 없고 복제해서 쓴다. (FR-0002-25)
+pub fn built_ins() -> Vec<Preset> {
+    let categories = default_categories();
+    let rules = categories
+        .iter()
+        .enumerate()
+        .map(|(index, category)| ClassifyRule {
+            id: format!("builtin-rule-{index}"),
+            conditions: vec![Condition::Category {
+                name: category.name.clone(),
+            }],
+            target: category.name.clone(),
+        })
+        .collect();
+    vec![
+        Preset {
+            id: BUILT_IN_DOWNLOADS.into(),
+            name: "다운로드 정리".into(),
+            description: "중복 파일을 휴지통으로 보내고, 남은 파일을 종류별 폴더로 나눕니다."
+                .into(),
+            built_in: true,
+            dedupe: Some(default_dedupe()),
+            versions: None,
+            classify: Some(ClassifySettings {
+                rules,
+                ..default_classify()
+            }),
+        },
+        Preset {
+            id: BUILT_IN_VERSIONS.into(),
+            name: "문서 버전 정리".into(),
+            description: "같은 파일의 여러 버전 중 최신본만 남기고 나머지를 보관 폴더로 옮깁니다."
+                .into(),
+            built_in: true,
+            dedupe: None,
+            versions: Some(default_versions()),
+            classify: None,
+        },
+    ]
+}
+
+pub fn default_dedupe() -> DedupeSettings {
+    DedupeSettings {
+        keep: DedupeKeep::Oldest,
+        min_size_bytes: 0,
+        removal: Removal::Trash,
+    }
+}
+
+pub fn default_versions() -> VersionSettings {
+    VersionSettings {
+        markers: VersionMarkers {
+            copy_number: true,
+            version_suffix: true,
+            copy_label: true,
+            date_suffix: false,
+            status_suffix: Vec::new(),
+        },
+        keep_previous: 0,
+        archive_folder: "_이전 버전".into(),
+        removal: VersionRemoval::Archive,
+        strip_marker_from_latest: false,
+    }
+}
+
+/// 규칙이 없는 분류 설정. 규칙은 사용자가 추가한다.
+pub fn default_classify() -> ClassifySettings {
+    ClassifySettings {
+        rules: Vec::new(),
+        categories: default_categories(),
+        unmatched: Unmatched::Leave,
+        on_conflict: OnConflict::Rename,
+        date_source: DateSource::Modified,
+        skip_recent_minutes: 0,
+    }
+}
+
+/// 기본 범주와 확장자 매핑. (FR-0005-05)
+pub fn default_categories() -> Vec<Category> {
+    let table: [(&str, &str); 6] = [
+        (
+            "문서",
+            "pdf doc docx xls xlsx ppt pptx hwp hwpx txt md rtf csv odt ods odp pages numbers key epub",
+        ),
+        (
+            "이미지",
+            "jpg jpeg png gif bmp webp svg heic heif tif tiff ico raw psd ai",
+        ),
+        ("동영상", "mp4 mov avi mkv wmv flv webm m4v"),
+        ("오디오", "mp3 wav flac aac m4a ogg wma"),
+        ("압축 파일", "zip rar 7z tar gz bz2 xz tgz alz egg"),
+        ("설치 파일", "dmg pkg exe msi deb rpm apk appimage"),
+    ];
+    table
+        .iter()
+        .map(|(name, extensions)| Category {
+            name: (*name).into(),
+            extensions: extensions.split(' ').map(String::from).collect(),
+        })
+        .collect()
+}
+
+/// 저장 전에 입력을 정리한다: 공백 제거, 확장자 소문자화, 규칙 ID 부여.
+pub fn normalize(preset: &mut Preset) {
+    preset.name = preset.name.trim().to_string();
+    preset.description = preset.description.trim().to_string();
+    if let Some(dedupe) = &mut preset.dedupe
+        && let Removal::Archive { folder } = &mut dedupe.removal
+    {
+        *folder = clean_folder(folder);
+    }
+    if let Some(versions) = &mut preset.versions {
+        versions.archive_folder = clean_folder(&versions.archive_folder);
+        versions.markers.status_suffix = clean_list(&versions.markers.status_suffix, false);
+    }
+    if let Some(classify) = &mut preset.classify {
+        for category in &mut classify.categories {
+            category.name = category.name.trim().to_string();
+            category.extensions = clean_extensions(&category.extensions);
+        }
+        if let Unmatched::Move { folder } = &mut classify.unmatched {
+            *folder = clean_folder(folder);
+        }
+        for rule in &mut classify.rules {
+            if rule.id.is_empty() {
+                rule.id = Uuid::new_v4().to_string();
+            }
+            rule.target = clean_folder(&rule.target);
+            for condition in &mut rule.conditions {
+                match condition {
+                    Condition::Extension { any_of } => *any_of = clean_extensions(any_of),
+                    Condition::Name { text, .. } => *text = text.trim().to_string(),
+                    Condition::Category { name } => *name = name.trim().to_string(),
+                    Condition::ModifiedBefore { .. } | Condition::Size { .. } => {}
+                }
+            }
+        }
+    }
+}
+
+/// 프리셋이 저장 가능한지 검사한다. 처음 발견한 문제를 돌려준다.
+pub fn validate(preset: &Preset) -> Result<(), CoreError> {
+    if preset.name.trim().is_empty() {
+        return invalid("name", InvalidReason::Empty);
+    }
+    if let Some(dedupe) = &preset.dedupe
+        && let Removal::Archive { folder } = &dedupe.removal
+    {
+        check_folder("dedupe.removal.folder", folder, false)?;
+    }
+    if let Some(versions) = &preset.versions {
+        check_folder("versions.archiveFolder", &versions.archive_folder, false)?;
+    }
+    if let Some(classify) = &preset.classify {
+        validate_classify(classify)?;
+    }
+    Ok(())
+}
+
+fn validate_classify(classify: &ClassifySettings) -> Result<(), CoreError> {
+    for (index, category) in classify.categories.iter().enumerate() {
+        let field = format!("classify.categories[{index}].name");
+        // 범주 이름은 `{범주}` 변수로 폴더 이름이 되므로 폴더 이름 규칙을 따른다.
+        check_folder(&field, &category.name, false)?;
+        if category.name.contains(['/', '\\']) {
+            return invalid(&field, InvalidReason::ForbiddenCharacter);
+        }
+        let duplicated = classify.categories[..index]
+            .iter()
+            .any(|other| other.name == category.name);
+        if duplicated {
+            return invalid(&field, InvalidReason::DuplicateName);
+        }
+    }
+    if let Unmatched::Move { folder } = &classify.unmatched {
+        check_folder("classify.unmatched.folder", folder, false)?;
+    }
+    for (index, rule) in classify.rules.iter().enumerate() {
+        let field = format!("classify.rules[{index}]");
+        if rule.conditions.is_empty() {
+            return invalid(&format!("{field}.conditions"), InvalidReason::NoConditions);
+        }
+        for condition in &rule.conditions {
+            let field = format!("{field}.conditions");
+            match condition {
+                Condition::Category { name } => {
+                    if !classify.categories.iter().any(|c| &c.name == name) {
+                        return invalid(&field, InvalidReason::UnknownCategory);
+                    }
+                }
+                Condition::Extension { any_of } if any_of.is_empty() => {
+                    return invalid(&field, InvalidReason::Empty);
+                }
+                Condition::Name { text, .. } if text.is_empty() => {
+                    return invalid(&field, InvalidReason::Empty);
+                }
+                Condition::Size {
+                    min_bytes,
+                    max_bytes,
+                } => match (min_bytes, max_bytes) {
+                    (None, None) => return invalid(&field, InvalidReason::Empty),
+                    (Some(min), Some(max)) if min > max => {
+                        return invalid(&field, InvalidReason::InvalidRange);
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        check_folder(&format!("{field}.target"), &rule.target, true)?;
+    }
+    Ok(())
+}
+
+/// 대상 디렉터리 기준 상대 폴더 경로인지 검사한다. (FR-0005-10, NFR-0005-03)
+pub fn check_relative_folder(text: &str, allow_variables: bool) -> Result<(), InvalidReason> {
+    if text.trim().is_empty() {
+        return Err(InvalidReason::Empty);
+    }
+    let bytes = text.as_bytes();
+    let has_drive = bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic();
+    if text.starts_with(['/', '\\']) || has_drive {
+        return Err(InvalidReason::Absolute);
+    }
+    let literal = strip_variables(text, allow_variables)?;
+    for component in literal.split(['/', '\\']) {
+        if component.is_empty() {
+            return Err(InvalidReason::Empty);
+        }
+        if component == "." || component == ".." {
+            return Err(InvalidReason::EscapesDirectory);
+        }
+        let forbidden = |c: char| c.is_control() || "<>:\"|?*".contains(c);
+        if component.contains(forbidden) || component.ends_with([' ', '.']) {
+            return Err(InvalidReason::ForbiddenCharacter);
+        }
+        if is_reserved_name(component) {
+            return Err(InvalidReason::ReservedName);
+        }
+    }
+    Ok(())
+}
+
+/// 변수 자리를 일반 글자로 바꾼 문자열을 돌려준다. 알 수 없는 변수나 짝이 안 맞는 중괄호는 오류다.
+fn strip_variables(text: &str, allow_variables: bool) -> Result<String, InvalidReason> {
+    let mut literal = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let before = &rest[..open];
+        let after = &rest[open + 1..];
+        let close = after.find('}').ok_or(InvalidReason::UnknownVariable)?;
+        let name = &after[..close];
+        if !allow_variables || before.contains('}') || !VARIABLES.contains(&name) {
+            return Err(InvalidReason::UnknownVariable);
+        }
+        literal.push_str(before);
+        literal.push('x');
+        rest = &after[close + 1..];
+    }
+    if rest.contains('}') {
+        return Err(InvalidReason::UnknownVariable);
+    }
+    literal.push_str(rest);
+    Ok(literal)
+}
+
+fn is_reserved_name(component: &str) -> bool {
+    let stem = component.split('.').next().unwrap_or("").to_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n| n.len() == 1 && n != "0" && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
+}
+
+fn check_folder(field: &str, text: &str, allow_variables: bool) -> Result<(), CoreError> {
+    check_relative_folder(text, allow_variables).or_else(|reason| invalid(field, reason))
+}
+
+fn invalid(field: &str, reason: InvalidReason) -> Result<(), CoreError> {
+    Err(CoreError::InvalidPreset {
+        field: field.to_string(),
+        reason,
+    })
+}
+
+fn clean_folder(text: &str) -> String {
+    text.trim().trim_end_matches(['/', '\\']).to_string()
+}
+
+fn clean_extensions(items: &[String]) -> Vec<String> {
+    clean_list(
+        &items
+            .iter()
+            .map(|e| e.trim().trim_start_matches('.').to_lowercase())
+            .collect::<Vec<_>>(),
+        true,
+    )
+}
+
+/// 공백과 빈 항목을 없애고, `dedupe`면 중복도 없앤다. 순서는 유지한다.
+fn clean_list(items: &[String], dedupe: bool) -> Vec<String> {
+    let mut result: Vec<String> = Vec::new();
+    for item in items {
+        let item = item.trim();
+        if item.is_empty() || (dedupe && result.iter().any(|r| r == item)) {
+            continue;
+        }
+        result.push(item.to_string());
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reason(text: &str, vars: bool) -> Option<InvalidReason> {
+        check_relative_folder(text, vars).err()
+    }
+
+    #[test]
+    fn accepts_plain_and_nested_relative_folders() {
+        for text in ["문서", "사진/2026", "_이전 버전", "a\\b"] {
+            assert_eq!(reason(text, false), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn rejects_paths_that_leave_the_directory() {
+        assert_eq!(
+            reason("../밖", false),
+            Some(InvalidReason::EscapesDirectory)
+        );
+        assert_eq!(
+            reason("a/../b", false),
+            Some(InvalidReason::EscapesDirectory)
+        );
+        assert_eq!(reason("./a", false), Some(InvalidReason::EscapesDirectory));
+        assert_eq!(reason("/abs", false), Some(InvalidReason::Absolute));
+        assert_eq!(reason("\\abs", false), Some(InvalidReason::Absolute));
+        assert_eq!(reason("C:\\abs", false), Some(InvalidReason::Absolute));
+        assert_eq!(reason("C:abs", false), Some(InvalidReason::Absolute));
+    }
+
+    #[test]
+    fn rejects_names_the_os_does_not_allow() {
+        assert_eq!(
+            reason("a<b", false),
+            Some(InvalidReason::ForbiddenCharacter)
+        );
+        assert_eq!(
+            reason("what?", false),
+            Some(InvalidReason::ForbiddenCharacter)
+        );
+        assert_eq!(
+            reason("끝점.", false),
+            Some(InvalidReason::ForbiddenCharacter)
+        );
+        assert_eq!(reason("a//b", false), Some(InvalidReason::Empty));
+        assert_eq!(reason("  ", false), Some(InvalidReason::Empty));
+        for name in ["CON", "nul", "com1", "LPT9.txt", "docs/aux"] {
+            assert_eq!(
+                reason(name, false),
+                Some(InvalidReason::ReservedName),
+                "{name}"
+            );
+        }
+        assert_eq!(reason("COM0", false), None);
+        assert_eq!(reason("console", false), None);
+    }
+
+    #[test]
+    fn variables_are_allowed_only_where_enabled_and_only_known_ones() {
+        assert_eq!(reason("사진/{연도}/{월}", true), None);
+        assert_eq!(reason("{범주}-{확장자}", true), None);
+        assert_eq!(
+            reason("{연도}", false),
+            Some(InvalidReason::UnknownVariable)
+        );
+        assert_eq!(reason("{year}", true), Some(InvalidReason::UnknownVariable));
+        assert_eq!(reason("{연도", true), Some(InvalidReason::UnknownVariable));
+        assert_eq!(reason("연도}", true), Some(InvalidReason::UnknownVariable));
+    }
+
+    #[test]
+    fn built_in_presets_are_valid() {
+        for preset in built_ins() {
+            assert!(preset.built_in);
+            assert!(is_built_in(&preset.id));
+            assert_eq!(validate(&preset), Ok(()), "{}", preset.name);
+        }
+    }
+
+    #[test]
+    fn normalize_cleans_extensions_and_assigns_rule_ids() {
+        let mut preset = built_ins().remove(0);
+        let classify = preset.classify.as_mut().unwrap();
+        classify.rules = vec![ClassifyRule {
+            id: String::new(),
+            conditions: vec![Condition::Extension {
+                any_of: vec![".PDF".into(), " pdf ".into(), "".into(), "Docx".into()],
+            }],
+            target: " 문서/ ".into(),
+        }];
+        preset.name = "  이름  ".into();
+
+        normalize(&mut preset);
+
+        let rule = &preset.classify.as_ref().unwrap().rules[0];
+        assert_eq!(preset.name, "이름");
+        assert!(!rule.id.is_empty());
+        assert_eq!(rule.target, "문서");
+        assert_eq!(
+            rule.conditions[0],
+            Condition::Extension {
+                any_of: vec!["pdf".into(), "docx".into()]
+            }
+        );
+    }
+
+    fn with_rule(conditions: Vec<Condition>, target: &str) -> Preset {
+        let mut preset = built_ins().remove(0);
+        preset.classify.as_mut().unwrap().rules = vec![ClassifyRule {
+            id: "r".into(),
+            conditions,
+            target: target.into(),
+        }];
+        preset
+    }
+
+    fn invalid_reason(preset: &Preset) -> Option<(String, InvalidReason)> {
+        match validate(preset) {
+            Err(CoreError::InvalidPreset { field, reason }) => Some((field, reason)),
+            Ok(()) => None,
+            Err(other) => panic!("unexpected error {other:?}"),
+        }
+    }
+
+    #[test]
+    fn validate_reports_the_offending_field() {
+        let category = |name: &str| Condition::Category { name: name.into() };
+
+        let mut unnamed = built_ins().remove(0);
+        unnamed.name = " ".into();
+        assert_eq!(
+            invalid_reason(&unnamed),
+            Some(("name".into(), InvalidReason::Empty))
+        );
+
+        assert_eq!(
+            invalid_reason(&with_rule(vec![category("문서")], "../밖")),
+            Some((
+                "classify.rules[0].target".into(),
+                InvalidReason::EscapesDirectory
+            ))
+        );
+        assert_eq!(
+            invalid_reason(&with_rule(vec![category("없는 범주")], "x")),
+            Some((
+                "classify.rules[0].conditions".into(),
+                InvalidReason::UnknownCategory
+            ))
+        );
+        assert_eq!(
+            invalid_reason(&with_rule(vec![], "x")),
+            Some((
+                "classify.rules[0].conditions".into(),
+                InvalidReason::NoConditions
+            ))
+        );
+        let size = Condition::Size {
+            min_bytes: Some(10),
+            max_bytes: Some(1),
+        };
+        assert_eq!(
+            invalid_reason(&with_rule(vec![size], "x")),
+            Some((
+                "classify.rules[0].conditions".into(),
+                InvalidReason::InvalidRange
+            ))
+        );
+
+        let mut versions = built_ins().remove(1);
+        versions.versions.as_mut().unwrap().archive_folder = "/tmp/old".into();
+        assert_eq!(
+            invalid_reason(&versions),
+            Some(("versions.archiveFolder".into(), InvalidReason::Absolute))
+        );
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_category_names() {
+        let mut preset = built_ins().remove(0);
+        let classify = preset.classify.as_mut().unwrap();
+        let first = classify.categories[0].clone();
+        classify.categories.push(first);
+        assert_eq!(
+            invalid_reason(&preset),
+            Some((
+                "classify.categories[6].name".into(),
+                InvalidReason::DuplicateName
+            ))
+        );
+    }
+
+    #[test]
+    fn preset_json_uses_the_documented_shape() {
+        let preset = with_rule(
+            vec![Condition::Name {
+                mode: NameMatch::Contains,
+                text: "invoice".into(),
+            }],
+            "청구서",
+        );
+        let json = serde_json::to_value(&preset).unwrap();
+        assert_eq!(json["builtIn"], true);
+        assert_eq!(json["dedupe"]["removal"]["kind"], "trash");
+        assert_eq!(json["dedupe"]["minSizeBytes"], 0);
+        assert_eq!(json["versions"], serde_json::Value::Null);
+        let condition = &json["classify"]["rules"][0]["conditions"][0];
+        assert_eq!(condition["kind"], "name");
+        assert_eq!(condition["match"], "contains");
+        assert_eq!(json["classify"]["onConflict"], "rename");
+
+        let back: Preset = serde_json::from_value(json).unwrap();
+        assert_eq!(back, preset);
+    }
+}

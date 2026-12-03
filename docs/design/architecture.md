@@ -2,7 +2,7 @@
 
 | 항목      | 값                                                                                           |
 | --------- | -------------------------------------------------------------------------------------------- |
-| 상태      | Draft                                                                                        |
+| 상태      | Approved (2026-12-03)                                                                        |
 | 작성일    | 2026-12-03                                                                                   |
 | 근거 PRD  | [0000](../prds/0000-product-overview.md) · [0001](../prds/0001-project-setup.md) · 0002–0006 |
 | 관련 문서 | [데이터 모델](data-model.md) · [ADR](adr/)                                                   |
@@ -23,7 +23,7 @@ flowchart LR
 | 커맨드 계층   | 커맨드 등록, 인자·오류 변환, 진행 이벤트 전달, 앱 데이터 경로 주입 | 정리 로직                        |
 | cheongso-core | 스캔, 계획 수립, 실행, 이력·되돌리기, 설정 저장                    | Tauri·UI 의존 (FR-0001-02)       |
 
-WebView에는 파일 시스템 권한을 주지 않는다(FR-0001-06). 폴더 선택 대화상자만 Tauri dialog 플러그인으로 연다.
+WebView에는 파일 시스템·대화상자 권한을 주지 않는다(FR-0001-06). 폴더·파일 선택 대화상자와 탐색기 열기는 커맨드 계층이 Rust에서 플러그인(dialog, opener)을 호출해 수행한다.
 
 ## 2. 처리 흐름
 
@@ -87,19 +87,22 @@ sequenceDiagram
 
 ## 5. 커맨드와 이벤트
 
-| 커맨드                                             | 내용                                           |
-| -------------------------------------------------- | ---------------------------------------------- |
-| `directory_list` / `_add` / `_update` / `_remove`  | 대상 디렉터리 관리 (PRD-0002 4.1)              |
-| `directory_stats`                                  | 파일 수·용량 집계 (비동기, FR-0002-11)         |
-| `preset_list` / `_save` / `_duplicate` / `_delete` | 프리셋 관리 (PRD-0002 4.2)                     |
-| `preset_export` / `_import`                        | 프리셋 파일 내보내기·가져오기 (FR-0002-26)     |
-| `plan_create`                                      | 디렉터리 1개 이상을 스캔해 계획 생성           |
-| `plan_update`                                      | 미리보기 편집 반영, 필요 시 연쇄 재계산        |
-| `plan_execute` / `plan_discard`                    | 계획 실행 / 폐기                               |
-| `job_cancel`                                       | 진행 중인 스캔·실행 취소                       |
-| `history_list` / `_get` / `_undo`                  | 실행 이력 조회, 되돌리기                       |
-| `settings_get` / `_save`                           | 앱 설정                                        |
-| `reveal_in_file_manager`                           | 등록된 디렉터리·계획 내 파일을 탐색기에서 표시 |
+| 커맨드                                             | 내용                                                              |
+| -------------------------------------------------- | ----------------------------------------------------------------- |
+| `directory_pick` / `directory_suggestions`         | 폴더 선택 대화상자, 추천 디렉터리 (대화상자는 커맨드 계층이 연다) |
+| `directory_reveal`                                 | 등록된 디렉터리를 OS 탐색기에서 열기 (FR-0002-12)                 |
+| `preset_defaults`                                  | 작업을 새로 켤 때 쓰는 기본 설정                                  |
+| `directory_list` / `_add` / `_update` / `_remove`  | 대상 디렉터리 관리 (PRD-0002 4.1)                                 |
+| `directory_stats`                                  | 파일 수·용량 집계 (비동기, FR-0002-11)                            |
+| `preset_list` / `_save` / `_duplicate` / `_delete` | 프리셋 관리 (PRD-0002 4.2)                                        |
+| `preset_export` / `_import`                        | 프리셋 파일 내보내기·가져오기 (FR-0002-26)                        |
+| `plan_create`                                      | 디렉터리 1개 이상을 스캔해 계획 생성                              |
+| `plan_update`                                      | 미리보기 편집 반영, 필요 시 연쇄 재계산                           |
+| `plan_execute` / `plan_discard`                    | 계획 실행 / 폐기                                                  |
+| `job_cancel`                                       | 진행 중인 스캔·실행 취소                                          |
+| `history_list` / `_get` / `_undo`                  | 실행 이력 조회, 되돌리기                                          |
+| `settings_get` / `_save`                           | 앱 설정                                                           |
+| `reveal_in_file_manager`                           | 등록된 디렉터리·계획 내 파일을 탐색기에서 표시                    |
 
 오래 걸리는 커맨드(`plan_create`, `plan_execute`, `history_undo`)는 작업 ID를 즉시 돌려주고, 진행 상황은 이벤트로 보낸다(NFR-0000-01).
 

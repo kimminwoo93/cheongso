@@ -2,7 +2,7 @@
 
 | 항목      | 값                                                                      |
 | --------- | ----------------------------------------------------------------------- |
-| 상태      | Draft                                                                   |
+| 상태      | Approved (2026-12-03)                                                   |
 | 작성일    | 2026-12-03                                                              |
 | 근거 PRD  | 0000, 0002–0006                                                         |
 | 관련 문서 | [아키텍처](architecture.md) · [ADR-0002](adr/0002-json-file-storage.md) |
@@ -31,25 +31,23 @@ OS 표준 앱 데이터 경로 아래에 둔다(NFR-0000-05).
 ```ts
 type Directory = {
   id: string; // UUID
-  path: string; // 절대 경로
+  path: string; // 절대 경로 (심볼릭 링크를 푼 경로)
   alias: string; // 표시 이름
   presetId: string | null; // 프리셋 없음 허용 (PRD-0002 Q2)
   includeSubdirs: boolean; // 기본 false (FR-0000-10)
-  lastRun: { runId: string; finishedAt: string; summary: RunSummary } | null;
 };
 ```
 
-접근 상태(정상/경로 없음/권한 없음)와 파일 수·용량은 저장하지 않고 조회 시 계산한다.
+접근 상태(정상/경로 없음/폴더가 아님/권한 없음)와 파일 수·용량은 저장하지 않고 조회 시 계산한다. 마지막 실행 요약은 실행 이력(6절)에서 조회한다.
 
 ## 3. 프리셋
 
 ```ts
 type Preset = {
-  id: string;
+  id: string; // 기본 제공 프리셋은 "builtin:" 으로 시작
   name: string;
   description: string;
   builtIn: boolean; // 기본 제공 프리셋은 수정 불가 (FR-0002-25)
-  removal: Removal; // 삭제 처리 방식 (FR-0002-20)
   dedupe: DedupeSettings | null; // null = 작업 꺼짐
   versions: VersionSettings | null;
   classify: ClassifySettings | null;
@@ -57,6 +55,10 @@ type Preset = {
 
 type Removal = { kind: "trash" } | { kind: "archive"; folder: string };
 ```
+
+삭제 처리 방식(FR-0002-20)은 작업마다 다르므로 작업 설정 안에 둔다: 중복 제거는 `dedupe.removal`, 파일 최신화는 `versions.removal`.
+
+기본 제공 프리셋은 코드에 정의하고 저장하지 않는다. `presets.json`에는 사용자 프리셋만 들어간다.
 
 작업 순서는 **중복 제거 → 파일 최신화 → 자동 분류**로 고정이다(PRD-0006 Q1·Q2). 그래서 순서 필드를 두지 않고 작업별 설정의 유무로 켜고 끈다.
 
@@ -66,6 +68,7 @@ type Removal = { kind: "trash" } | { kind: "archive"; folder: string };
 type DedupeSettings = {
   keep: "oldest" | "newest" | "shortestName" | "shallowestPath"; // 기본 "oldest"
   minSizeBytes: number; // 기본 0
+  removal: Removal; // 기본 휴지통 (FR-0004-20)
 };
 ```
 
@@ -94,7 +97,7 @@ type VersionSettings = {
 ```ts
 type ClassifySettings = {
   rules: ClassifyRule[]; // 위에서부터 처음 일치한 규칙 하나만 적용
-  categories: Record<string, string[]>; // 범주 이름 → 확장자 목록
+  categories: { name: string; extensions: string[] }[]; // 표시 순서를 유지하는 목록
   unmatched: { kind: "leave" } | { kind: "move"; folder: string }; // 기본 "leave"
   onConflict: "rename" | "skip"; // 기본 "rename"
   dateSource: "modified" | "created"; // 기본 "modified"
@@ -116,10 +119,29 @@ type Condition =
       text: string;
     }
   | { kind: "modifiedBefore"; days: number }
-  | { kind: "size"; minBytes?: number; maxBytes?: number };
+  | { kind: "size"; minBytes: number | null; maxBytes: number | null };
 ```
 
-`target`은 대상 디렉터리를 벗어날 수 없다. `..`과 절대 경로는 저장 시 거부한다(FR-0005-10).
+`target`은 대상 디렉터리를 벗어날 수 없다. `.`, `..`, 절대 경로, OS가 허용하지 않는 폴더 이름은 저장 시 거부한다(FR-0005-10, NFR-0005-03). 보관 폴더와 "맞는 규칙 없음" 폴더도 같은 검사를 받는다.
+
+기본 범주(FR-0005-05, PRD-0005 Q5):
+
+| 범주      | 확장자                                                                                    |
+| --------- | ----------------------------------------------------------------------------------------- |
+| 문서      | pdf doc docx xls xlsx ppt pptx hwp hwpx txt md rtf csv odt ods odp pages numbers key epub |
+| 이미지    | jpg jpeg png gif bmp webp svg heic heif tif tiff ico raw psd ai                           |
+| 동영상    | mp4 mov avi mkv wmv flv webm m4v                                                          |
+| 오디오    | mp3 wav flac aac m4a ogg wma                                                              |
+| 압축 파일 | zip rar 7z tar gz bz2 xz tgz alz egg                                                      |
+| 설치 파일 | dmg pkg exe msi deb rpm apk appimage                                                      |
+
+### 3.4 프리셋 파일 (내보내기)
+
+```json
+{ "formatVersion": 1, "kind": "cheongso-preset", "preset": { … } }
+```
+
+가져올 때 `kind`와 `formatVersion`을 확인하고 프리셋 전체를 다시 검증한다. 가져온 프리셋은 항상 새 ID를 받고 기본 제공 프리셋이 되지 않는다(FR-0002-26).
 
 ## 4. 스캔 결과
 

@@ -1,32 +1,72 @@
-import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import * as api from "./api";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { ko } from "./i18n/ko";
+import { DirectoriesPage } from "./pages/DirectoriesPage";
+import { PresetsPage } from "./pages/PresetsPage";
+import "./styles.css";
 
-type CoreStatus =
-  | { state: "loading" }
-  | { state: "ready"; version: string }
-  | { state: "error"; message: string };
+type Page = "directories" | "presets";
+
+const PAGES: Page[] = ["directories", "presets"];
 
 function App() {
-  const [core, setCore] = useState<CoreStatus>({ state: "loading" });
-
-  useEffect(() => {
-    invoke<string>("core_version")
-      .then((version) => setCore({ state: "ready", version }))
-      .catch((error: unknown) =>
-        setCore({ state: "error", message: String(error) }),
-      );
+  const [page, setPage] = useState<Page>("directories");
+  const [leavingTo, setLeavingTo] = useState<Page | null>(null);
+  const [version, setVersion] = useState<string | null>(null);
+  const dirty = useRef(false);
+  const onDirtyChange = useCallback((value: boolean) => {
+    dirty.current = value;
   }, []);
 
+  useEffect(() => {
+    api
+      .coreVersion()
+      .then(setVersion)
+      .catch(() => setVersion(null));
+  }, []);
+
+  function navigate(target: Page) {
+    if (target === page) return;
+    if (dirty.current) setLeavingTo(target);
+    else setPage(target);
+  }
+
   return (
-    <main>
-      <h1>청소</h1>
-      <p>디렉터리에 놓인 파일을 자동으로 정리합니다.</p>
-      {core.state === "loading" && <p>코어 확인 중…</p>}
-      {core.state === "ready" && <p>코어 버전 {core.version}</p>}
-      {core.state === "error" && (
-        <p role="alert">코어 호출 실패: {core.message}</p>
+    <div className="app">
+      <nav className="sidebar" aria-label={ko.appName}>
+        <div className="brand">{ko.appName}</div>
+        {PAGES.map((item) => (
+          <button
+            key={item}
+            type="button"
+            className={item === page ? "nav-item selected" : "nav-item"}
+            aria-current={item === page ? "page" : undefined}
+            onClick={() => navigate(item)}
+          >
+            {ko.nav[item]}
+          </button>
+        ))}
+        {version !== null && <div className="version">v{version}</div>}
+      </nav>
+      <main>
+        {page === "directories" && <DirectoriesPage />}
+        {page === "presets" && <PresetsPage onDirtyChange={onDirtyChange} />}
+      </main>
+      {leavingTo !== null && (
+        <ConfirmDialog
+          title={ko.presets.discardTitle}
+          confirmLabel={ko.presets.discard}
+          danger
+          onCancel={() => setLeavingTo(null)}
+          onConfirm={() => {
+            dirty.current = false;
+            setPage(leavingTo);
+            setLeavingTo(null);
+          }}
+        />
       )}
-    </main>
+    </div>
   );
 }
 
