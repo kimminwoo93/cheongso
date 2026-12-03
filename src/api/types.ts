@@ -20,6 +20,21 @@ export type DirectoryEdit = Pick<
 
 export type DirectoryStats = { files: number; bytes: number };
 
+export type Exclusion = "hidden" | "symlink" | "partialDownload";
+
+/** 디렉터리 안의 항목 하나. (PRD-0007) */
+export type Entry = {
+  name: string;
+  isFolder: boolean;
+  extension: string | null;
+  category: string | null;
+  size: number | null;
+  modifiedMs: number | null;
+  excluded: Exclusion | null;
+};
+
+export type Listing = { location: string[]; entries: Entry[] };
+
 export type Removal = { kind: "trash" } | { kind: "archive"; folder: string };
 
 export type DedupeKeep =
@@ -115,6 +130,7 @@ export type ApiError =
   | { code: "overlaps"; paths: string[] }
   | { code: "directoryNotFound" }
   | { code: "directoryUnavailable"; detail: string }
+  | { code: "outsideDirectory" }
   | { code: "presetNotFound" }
   | { code: "builtInReadOnly" }
   | { code: "invalidAlias" }

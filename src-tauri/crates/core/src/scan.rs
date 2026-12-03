@@ -1,8 +1,10 @@
 //! 디렉터리 순회와 기본 제외 규칙. 파일을 변경하지 않는다. (FR-0000-08/10)
 
-use std::fs::{self, DirEntry};
+use std::fs::{self, DirEntry, FileType};
 use std::io;
 use std::path::Path;
+
+use serde::Serialize;
 
 use crate::model::DirectoryStats;
 
@@ -10,6 +12,28 @@ use crate::model::DirectoryStats;
 const PARTIAL_DOWNLOAD_EXTENSIONS: [&str; 4] = ["crdownload", "part", "download", "partial"];
 /// 내부를 들여다보지 않는 macOS 패키지 폴더의 확장자.
 const PACKAGE_EXTENSIONS: [&str; 5] = ["app", "bundle", "framework", "photoslibrary", "pkg"];
+
+/// 정리 대상에서 제외되는 사유. (FR-0000-08)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Exclusion {
+    Hidden,
+    Symlink,
+    PartialDownload,
+}
+
+/// 이 항목이 정리 대상에서 제외되는지 판단한다.
+pub fn exclusion(entry: &DirEntry, file_type: FileType) -> Option<Exclusion> {
+    if file_type.is_symlink() {
+        Some(Exclusion::Symlink)
+    } else if is_hidden(entry) {
+        Some(Exclusion::Hidden)
+    } else if file_type.is_file() && has_extension(entry, &PARTIAL_DOWNLOAD_EXTENSIONS) {
+        Some(Exclusion::PartialDownload)
+    } else {
+        None
+    }
+}
 
 /// 작업 대상이 되는 파일의 수와 용량을 센다. (FR-0002-11)
 pub fn stats(root: &Path, include_subdirs: bool) -> io::Result<DirectoryStats> {
@@ -26,7 +50,7 @@ pub fn stats(root: &Path, include_subdirs: bool) -> io::Result<DirectoryStats> {
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            if file_type.is_symlink() || is_hidden(&entry) {
+            if exclusion(&entry, file_type).is_some() {
                 continue;
             }
             if file_type.is_dir() {
@@ -34,7 +58,6 @@ pub fn stats(root: &Path, include_subdirs: bool) -> io::Result<DirectoryStats> {
                     pending.push(entry.path());
                 }
             } else if file_type.is_file()
-                && !has_extension(&entry, &PARTIAL_DOWNLOAD_EXTENSIONS)
                 && let Ok(metadata) = entry.metadata()
             {
                 total.files += 1;

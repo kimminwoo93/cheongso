@@ -7,6 +7,7 @@ import type {
   DirectoryEdit,
   DirectoryStats,
   DirectoryView,
+  Listing,
   Preset,
   PresetDefaults,
 } from "./types";
@@ -37,6 +38,16 @@ export const directoryStats = (id: string) =>
 
 export const revealDirectory = (id: string) =>
   invoke<void>("directory_reveal", { id });
+
+/** 등록된 디렉터리 안의 폴더 하나를 읽는다. location은 디렉터리 기준 경로 조각. */
+export const browse = (id: string, location: string[]) =>
+  invoke<Listing>("browse_list", { id, location });
+
+export const openEntry = (id: string, location: string[]) =>
+  invoke<void>("browse_open", { id, location });
+
+export const revealEntry = (id: string, location: string[]) =>
+  invoke<void>("browse_reveal", { id, location });
 
 export const listPresets = () => invoke<Preset[]>("preset_list");
 

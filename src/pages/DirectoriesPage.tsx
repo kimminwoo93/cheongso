@@ -16,7 +16,12 @@ type Pending =
   | { kind: "overlap"; path: string; overlapping: string[] }
   | { kind: "remove"; directory: DirectoryView };
 
-export function DirectoriesPage() {
+type Props = {
+  /** 디렉터리의 내용 보기를 연다. (PRD-0007) */
+  onOpen: (directory: DirectoryView) => void;
+};
+
+export function DirectoriesPage({ onOpen }: Props) {
   const [directories, setDirectories] = useState<DirectoryView[] | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [suggestions, setSuggestions] = useState<string[]>([]);
@@ -173,6 +178,7 @@ export function DirectoriesPage() {
                   void update(directory, { alias });
               }}
               onUpdate={(change) => void update(directory, change)}
+              onOpen={() => onOpen(directory)}
               onReveal={() => void run(() => api.revealDirectory(directory.id))}
               onRemove={() => setPending({ kind: "remove", directory })}
             />
@@ -243,6 +249,7 @@ type RowProps = {
   /** null이면 취소. */
   onRename: (alias: string | null) => void;
   onUpdate: (change: Partial<api.DirectoryEdit>) => void;
+  onOpen: () => void;
   onReveal: () => void;
   onRemove: () => void;
 };
@@ -255,6 +262,7 @@ function DirectoryRow({
   onStartRename,
   onRename,
   onUpdate,
+  onOpen,
   onReveal,
   onRemove,
 }: RowProps) {
@@ -282,8 +290,17 @@ function DirectoryRow({
                 }}
               />
             </form>
-          ) : (
+          ) : unavailable ? (
             <strong>{directory.alias}</strong>
+          ) : (
+            <button
+              type="button"
+              className="link title-link"
+              title={ko.browser.openDirectory(directory.alias)}
+              onClick={onOpen}
+            >
+              {directory.alias}
+            </button>
           )}
           {unavailable && (
             <span className="badge warning">{ko.status[directory.status]}</span>

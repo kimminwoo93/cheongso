@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::error::CoreError;
 use crate::guard::{self, Policy, Rejection, Relation};
-use crate::model::{Directory, DirectoryEdit, DirectoryStats, DirectoryView, Preset};
+use crate::model::{Category, Directory, DirectoryEdit, DirectoryStats, DirectoryView, Preset};
 use crate::preset;
 use crate::scan;
 use crate::store::{self, Store};
@@ -138,6 +138,20 @@ impl Library {
     pub fn directory_stats(&self, id: &str) -> Result<DirectoryStats, CoreError> {
         let directory = self.directory(id)?;
         stats_of(&directory.path, directory.include_subdirs)
+    }
+
+    /// 내용 보기에 필요한 것: 디렉터리의 경로와 종류 판단에 쓸 범주. (PRD-0007)
+    /// 연결된 프리셋의 범주를 쓰고, 없으면 기본 범주를 쓴다.
+    pub fn browse_context(&self, id: &str) -> Result<(PathBuf, Vec<Category>), CoreError> {
+        let directory = self.directory(id)?;
+        let categories = directory
+            .preset_id
+            .as_deref()
+            .and_then(|preset_id| self.preset(preset_id).ok())
+            .and_then(|preset| preset.classify)
+            .map(|classify| classify.categories)
+            .unwrap_or_else(preset::default_categories);
+        Ok((directory.path.clone(), categories))
     }
 
     /// 아직 등록하지 않은 추천 디렉터리 (다운로드, 바탕화면). (PRD-0002 Q4)

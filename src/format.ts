@@ -12,6 +12,13 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(digits)}${UNITS[unit]}`;
 }
 
+/** 로컬 시간대 기준 "2026-11-12" */
+export function formatDate(ms: number): string {
+  const date = new Date(ms);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 export function formatCount(count: number): string {
   return count.toLocaleString("ko-KR");
 }

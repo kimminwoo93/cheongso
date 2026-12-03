@@ -26,6 +26,7 @@ vi.mock("../api", async (importOriginal) => ({
 }));
 
 const mock = vi.mocked(api);
+const onOpen = vi.fn();
 let dropPaths: (paths: string[]) => void;
 
 beforeEach(() => {
@@ -50,21 +51,21 @@ test("빈 상태에서 추천 디렉터리를 눌러 추가한다", async () => 
   mock.suggestDirectories.mockResolvedValue(["/Users/me/Downloads"]);
   mock.addDirectory.mockResolvedValue(directory());
 
-  render(<DirectoriesPage />);
+  render(<DirectoriesPage onOpen={onOpen} />);
   expect(await screen.findByText("정리할 디렉터리를 추가하세요.")).toBeTruthy();
   mock.listDirectories.mockResolvedValue([directory()]);
   fireEvent.click(
     screen.getByRole("button", { name: "+ /Users/me/Downloads" }),
   );
 
-  expect(await screen.findByText("다운로드")).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "다운로드" })).toBeTruthy();
   expect(mock.addDirectory).toHaveBeenCalledWith("/Users/me/Downloads", false);
 });
 
 test("등록된 디렉터리의 경로와 파일 수·용량을 표시한다", async () => {
   mock.listDirectories.mockResolvedValue([directory({ includeSubdirs: true })]);
 
-  render(<DirectoriesPage />);
+  render(<DirectoriesPage onOpen={onOpen} />);
 
   expect(await screen.findByText("/Users/me/Downloads")).toBeTruthy();
   expect(
@@ -75,7 +76,7 @@ test("등록된 디렉터리의 경로와 파일 수·용량을 표시한다", a
 test("경로가 없는 디렉터리는 오류 상태로 표시하고 집계하지 않는다", async () => {
   mock.listDirectories.mockResolvedValue([directory({ status: "missing" })]);
 
-  render(<DirectoriesPage />);
+  render(<DirectoriesPage onOpen={onOpen} />);
 
   expect(await screen.findByText("경로 없음")).toBeTruthy();
   expect(mock.directoryStats).not.toHaveBeenCalled();
@@ -92,7 +93,7 @@ test("등록할 수 없는 경로는 사유를 알린다", async () => {
     reason: "systemDirectory",
   });
 
-  render(<DirectoriesPage />);
+  render(<DirectoriesPage onOpen={onOpen} />);
   fireEvent.click(
     await screen.findByRole("button", { name: "+ 디렉터리 추가" }),
   );
@@ -105,7 +106,7 @@ test("등록할 수 없는 경로는 사유를 알린다", async () => {
 test("폴더 선택을 취소하면 아무것도 추가하지 않는다", async () => {
   mock.pickDirectory.mockResolvedValue(null);
 
-  render(<DirectoriesPage />);
+  render(<DirectoriesPage onOpen={onOpen} />);
   fireEvent.click(
     await screen.findByRole("button", { name: "+ 디렉터리 추가" }),
   );
@@ -121,7 +122,7 @@ test("포함 관계인 디렉터리는 확인을 받은 뒤에만 추가한다",
     .mockRejectedValueOnce({ code: "overlaps", paths: ["/Users/me/Downloads"] })
     .mockResolvedValueOnce(directory({ id: "d2" }));
 
-  render(<DirectoriesPage />);
+  render(<DirectoriesPage onOpen={onOpen} />);
   fireEvent.click(
     await screen.findByRole("button", { name: "+ 디렉터리 추가" }),
   );
@@ -143,7 +144,7 @@ test("포함 관계인 디렉터리는 확인을 받은 뒤에만 추가한다",
 test("창에 끌어다 놓은 폴더를 추가한다", async () => {
   mock.addDirectory.mockResolvedValue(directory());
 
-  render(<DirectoriesPage />);
+  render(<DirectoriesPage onOpen={onOpen} />);
   await screen.findByText("정리할 디렉터리를 추가하세요.");
   dropPaths(["/Users/me/work"]);
 
@@ -155,7 +156,7 @@ test("창에 끌어다 놓은 폴더를 추가한다", async () => {
 test("프리셋을 연결한다", async () => {
   mock.listDirectories.mockResolvedValue([directory()]);
 
-  render(<DirectoriesPage />);
+  render(<DirectoriesPage onOpen={onOpen} />);
   fireEvent.change(await screen.findByRole("combobox"), {
     target: { value: "builtin:downloads" },
   });
@@ -172,7 +173,7 @@ test("프리셋을 연결한다", async () => {
 test("이름을 바꾼다", async () => {
   mock.listDirectories.mockResolvedValue([directory()]);
 
-  render(<DirectoriesPage />);
+  render(<DirectoriesPage onOpen={onOpen} />);
   fireEvent.click(await screen.findByRole("button", { name: "이름 바꾸기" }));
   const input = screen.getByRole("textbox", { name: "표시 이름" });
   fireEvent.change(input, { target: { value: "받은 파일" } });
@@ -189,7 +190,7 @@ test("이름을 바꾼다", async () => {
 test("제거는 파일을 그대로 둔다고 알리고 확인을 받는다", async () => {
   mock.listDirectories.mockResolvedValue([directory()]);
 
-  render(<DirectoriesPage />);
+  render(<DirectoriesPage onOpen={onOpen} />);
   fireEvent.click(
     await screen.findByRole("button", { name: "리스트에서 제거" }),
   );
@@ -211,4 +212,23 @@ test("제거는 파일을 그대로 둔다고 알리고 확인을 받는다", as
     }),
   );
   await waitFor(() => expect(mock.removeDirectory).toHaveBeenCalledWith("d1"));
+});
+
+test("디렉터리 이름을 누르면 내용 보기를 연다", async () => {
+  const downloads = directory();
+  mock.listDirectories.mockResolvedValue([downloads]);
+
+  render(<DirectoriesPage onOpen={onOpen} />);
+  fireEvent.click(await screen.findByRole("button", { name: "다운로드" }));
+
+  expect(onOpen).toHaveBeenCalledWith(downloads);
+});
+
+test("읽을 수 없는 디렉터리는 내용 보기를 열 수 없다", async () => {
+  mock.listDirectories.mockResolvedValue([directory({ status: "missing" })]);
+
+  render(<DirectoriesPage onOpen={onOpen} />);
+
+  expect(await screen.findByText("다운로드")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "다운로드" })).toBeNull();
 });

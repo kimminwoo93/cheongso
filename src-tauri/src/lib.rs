@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use cheongso_core::browse::{self, Listing};
 use cheongso_core::guard::Policy;
 use cheongso_core::library::stats_of;
 use cheongso_core::model::{
@@ -97,6 +98,55 @@ async fn directory_stats(state: State<'_, AppState>, id: String) -> CommandResul
     .map_err(|e| CoreError::DirectoryUnavailable {
         detail: e.to_string(),
     })?
+}
+
+/// 등록된 디렉터리 안의 폴더 하나를 읽는다. 위치는 디렉터리 기준 경로 조각으로 받는다.
+#[tauri::command]
+async fn browse_list(
+    state: State<'_, AppState>,
+    id: String,
+    location: Vec<String>,
+) -> CommandResult<Listing> {
+    let (root, categories) = with_library(&state, |library| library.browse_context(&id))?;
+    tauri::async_runtime::spawn_blocking(move || browse::list(&root, &location, &categories))
+        .await
+        .map_err(|e| CoreError::DirectoryUnavailable {
+            detail: e.to_string(),
+        })?
+}
+
+/// 등록된 디렉터리 안의 항목을 OS 기본 프로그램으로 연다.
+#[tauri::command]
+fn browse_open(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    location: Vec<String>,
+) -> CommandResult<()> {
+    let (root, _) = with_library(&state, |library| library.browse_context(&id))?;
+    let path = browse::resolve(&root, &location)?;
+    app.opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(|e| CoreError::DirectoryUnavailable {
+            detail: e.to_string(),
+        })
+}
+
+/// 등록된 디렉터리 안의 항목을 OS 파일 탐색기에서 선택해 보여준다.
+#[tauri::command]
+fn browse_reveal(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    location: Vec<String>,
+) -> CommandResult<()> {
+    let (root, _) = with_library(&state, |library| library.browse_context(&id))?;
+    let path = browse::resolve(&root, &location)?;
+    app.opener()
+        .reveal_item_in_dir(path)
+        .map_err(|e| CoreError::DirectoryUnavailable {
+            detail: e.to_string(),
+        })
 }
 
 /// 등록된 디렉터리를 OS 파일 탐색기에서 연다. 임의 경로는 받지 않는다.
@@ -216,6 +266,9 @@ pub fn run() {
             directory_remove,
             directory_stats,
             directory_reveal,
+            browse_list,
+            browse_open,
+            browse_reveal,
             preset_list,
             preset_defaults,
             preset_save,

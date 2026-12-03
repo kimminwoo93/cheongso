@@ -4,6 +4,7 @@ import type {
   ApiError,
   DedupeKeep,
   DirectoryStatus,
+  Exclusion,
   InvalidReason,
   NameMatch,
   Rejection,
@@ -42,6 +43,31 @@ export const ko = {
       "아래 디렉터리와 포함 관계입니다. 함께 정리하면 같은 파일이 두 번 처리될 수 있습니다. 그래도 추가할까요?",
     addAnyway: "그래도 추가",
     aliasLabel: "표시 이름",
+  },
+  browser: {
+    back: "디렉터리",
+    refresh: "새로 고침",
+    filter: "이름으로 거르기",
+    showExcluded: "제외되는 항목 표시",
+    columns: {
+      name: "이름",
+      kind: "종류",
+      size: "크기",
+      modified: "수정한 날",
+    },
+    folder: "폴더",
+    other: "기타",
+    summary: (files: string, size: string) => `파일 ${files}개 · ${size}`,
+    empty: "이 폴더는 비어 있습니다.",
+    noMatch: "조건에 맞는 항목이 없습니다.",
+    open: "열기",
+    reveal: "탐색기에서 보기",
+    excluded: {
+      hidden: "제외 · 숨김",
+      symlink: "제외 · 링크",
+      partialDownload: "제외 · 다운로드 중",
+    } satisfies Record<Exclusion, string>,
+    openDirectory: (alias: string) => `${alias} 내용 보기`,
   },
   status: {
     ok: "",
@@ -204,6 +230,8 @@ export function describeError(error: unknown): string {
       return "디렉터리를 찾을 수 없습니다.";
     case "directoryUnavailable":
       return `디렉터리를 읽을 수 없습니다. (${e.detail})`;
+    case "outsideDirectory":
+      return "등록한 디렉터리 밖의 경로는 볼 수 없습니다.";
     case "presetNotFound":
       return "프리셋을 찾을 수 없습니다.";
     case "builtInReadOnly":

@@ -22,3 +22,4 @@
 | [SCR-04](SCR-04-run-progress-report.md) | 진행 · 결과 리포트        | 0000, 0006      | Approved |
 | [SCR-05](SCR-05-history.md)             | 실행 이력 · 되돌리기      | 0000, 0006      | Approved |
 | [SCR-06](SCR-06-settings.md)            | 설정                      | 0000            | Approved |
+| [SCR-07](SCR-07-directory-browser.md)   | 디렉터리 내용 보기        | 0007            | Approved |

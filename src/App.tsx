@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "./api";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ko } from "./i18n/ko";
+import type { DirectoryView } from "./api";
+import { DirectoryBrowserPage } from "./pages/DirectoryBrowserPage";
 import { DirectoriesPage } from "./pages/DirectoriesPage";
 import { PresetsPage } from "./pages/PresetsPage";
 import "./styles.css";
@@ -13,6 +15,7 @@ const PAGES: Page[] = ["directories", "presets"];
 function App() {
   const [page, setPage] = useState<Page>("directories");
   const [leavingTo, setLeavingTo] = useState<Page | null>(null);
+  const [browsing, setBrowsing] = useState<DirectoryView | null>(null);
   const [version, setVersion] = useState<string | null>(null);
   const dirty = useRef(false);
   const onDirtyChange = useCallback((value: boolean) => {
@@ -27,7 +30,10 @@ function App() {
   }, []);
 
   function navigate(target: Page) {
-    if (target === page) return;
+    if (target === page) {
+      setBrowsing(null);
+      return;
+    }
     if (dirty.current) setLeavingTo(target);
     else setPage(target);
   }
@@ -50,7 +56,15 @@ function App() {
         {version !== null && <div className="version">v{version}</div>}
       </nav>
       <main>
-        {page === "directories" && <DirectoriesPage />}
+        {page === "directories" && browsing === null && (
+          <DirectoriesPage onOpen={setBrowsing} />
+        )}
+        {page === "directories" && browsing !== null && (
+          <DirectoryBrowserPage
+            directory={browsing}
+            onBack={() => setBrowsing(null)}
+          />
+        )}
         {page === "presets" && <PresetsPage onDirtyChange={onDirtyChange} />}
       </main>
       {leavingTo !== null && (

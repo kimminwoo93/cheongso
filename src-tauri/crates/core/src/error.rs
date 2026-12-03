@@ -23,6 +23,9 @@ pub enum CoreError {
     /// 등록은 되어 있지만 지금은 읽을 수 없다.
     #[error("directory is unavailable: {detail}")]
     DirectoryUnavailable { detail: String },
+    /// 등록한 디렉터리 밖을 가리키는 경로. (FR-0007-06)
+    #[error("path is outside the registered directory")]
+    OutsideDirectory,
     #[error("preset not found")]
     PresetNotFound,
     #[error("built-in presets are read-only")]
