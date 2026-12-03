@@ -25,6 +25,7 @@ const RETENTION_MIN_RUNS: usize = 100;
 pub enum Task {
     Dedupe,
     Versions,
+    Classify,
 }
 
 /// 코어가 파일 시스템에 가하는 변경의 전부. 영구 삭제는 없다. (FR-0000-03)

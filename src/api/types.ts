@@ -59,6 +59,36 @@ export type DirectoryPlan = {
   included: boolean;
   dedupe: { removal: Removal; groups: DuplicateGroup[] } | null;
   versions: { removal: Removal; groups: VersionGroup[] } | null;
+  classify: ClassifyPlan | null;
+};
+
+export type ClassifyMove = {
+  id: string;
+  file: FileEntry;
+  /** 일치한 규칙. 규칙 없이 "기타" 폴더로 가는 파일은 null. */
+  ruleId: string | null;
+  /** 대상 폴더. 디렉터리 기준 상대 경로. */
+  folder: string;
+  /** 대상 폴더에서의 파일명 (충돌 처리 반영). */
+  name: string;
+  /**
+   * renamed: 번호를 붙임 · skipped: 옮기지 않음 · duplicate: 같은 내용이 이미 있어 중복으로 처리 ·
+   * blocked: 대상 폴더 경로에 파일이나 링크가 있어 옮길 수 없음
+   */
+  conflict: "renamed" | "skipped" | "duplicate" | "blocked" | null;
+  customFolder: boolean;
+  included: boolean;
+};
+
+export type ClassifyPlan = {
+  moves: ClassifyMove[];
+  newFolders: string[];
+  /** 규칙에 걸리지 않아 남는 파일 수. */
+  unmatchedCount: number;
+  /** 최근에 수정되어 건너뛴 파일 수. */
+  recentCount: number;
+  /** 같은 내용의 파일을 처리하는 방식. */
+  duplicates: Removal | null;
 };
 
 export type VersionFile = FileEntry & {
@@ -84,7 +114,7 @@ export type VersionGroup = {
   included: boolean;
 };
 
-export type Task = "dedupe" | "versions";
+export type Task = "dedupe" | "versions" | "classify";
 
 /** 변경 계획. 원본은 코어가 갖고, UI는 편집만 보낸다. */
 export type Plan = {
@@ -108,7 +138,9 @@ export type PlanEdit =
       task: Task;
       groupId: string;
       keep: string[];
-    };
+    }
+  | { kind: "move"; directoryId: string; moveId: string; included: boolean }
+  | { kind: "target"; directoryId: string; moveId: string; folder: string };
 
 export type Progress = {
   stage: "scan" | "hash" | "execute" | "undo";

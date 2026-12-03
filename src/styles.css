@@ -736,3 +736,21 @@ main {
   display: inline-block;
   text-decoration: none;
 }
+
+details.group > summary {
+  cursor: pointer;
+}
+
+.group li:has(.inline-form),
+details.group li {
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+}
+
+.inline-form {
+  display: flex;
+  gap: 6px;
+}
+
+.inline-form input {
+  width: 180px;
+}

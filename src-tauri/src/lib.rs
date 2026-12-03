@@ -271,12 +271,17 @@ async fn plan_create(
 }
 
 /// 미리보기에서의 편집을 계획에 반영하고 바뀐 계획을 돌려준다.
+/// 편집에 따라 뒤 작업을 다시 계산하므로 UI 스레드 밖에서 돌린다.
 #[tauri::command]
-fn plan_update(state: State<'_, AppState>, plan_id: String, edit: PlanEdit) -> CommandResult<Plan> {
-    let mut plans = state.plans();
-    let plan = plans.get_mut(&plan_id).ok_or(CoreError::PlanNotFound)?;
-    plan.apply(edit)?;
-    Ok(plan.clone())
+async fn plan_update(app: AppHandle, plan_id: String, edit: PlanEdit) -> CommandResult<Plan> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let mut plans = state.plans();
+        let plan = plans.get_mut(&plan_id).ok_or(CoreError::PlanNotFound)?;
+        plan.apply(edit)?;
+        Ok(plan.clone())
+    })
+    .await
 }
 
 #[tauri::command]

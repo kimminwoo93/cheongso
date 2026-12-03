@@ -18,6 +18,7 @@ use crate::model::Removal;
 use crate::name;
 use crate::plan::{DirectoryPlan, Plan};
 use crate::scan::FileEntry;
+use crate::tasks::classify::{self, ClassifyMove};
 
 /// OS 휴지통으로 보내는 동작. 테스트에서는 가짜 구현으로 바꾼다.
 pub trait Trasher: Send + Sync {
@@ -61,7 +62,11 @@ pub fn count_changes(plan: &Plan) -> u64 {
                 .iter()
                 .flat_map(|plan| plan.groups.iter().filter(|g| g.included))
                 .map(|group| group.removals().count() + usize::from(group.rename().is_some()));
-            duplicates.chain(versions).sum::<usize>() as u64
+            let moves = directory
+                .classify
+                .iter()
+                .map(|plan| plan.moves.iter().filter(|m| m.is_active()).count());
+            duplicates.chain(versions).chain(moves).sum::<usize>() as u64
         })
         .sum()
 }
@@ -189,6 +194,29 @@ fn apply(
                 runner.rename(directory, &file.entry, new_name)?;
             }
         }
+
+        for (plan, item) in directory
+            .classify
+            .iter()
+            .flat_map(|plan| plan.moves.iter().map(move |m| (plan, m)))
+            .filter(|(_, item)| item.is_active())
+        {
+            let stopped = match (&item.duplicate_of, &plan.duplicates) {
+                // 대상 폴더에 내용이 같은 파일이 있다. 옮기지 않고 중복으로 치운다. (FR-0005-24)
+                // 대상 폴더가 링크로 바뀌었으면 그 너머의 파일을 근거로 치우지 않는다.
+                (Some(existing), Some(removal))
+                    if classify::is_plain_folder_path(&directory.path, &item.folder) =>
+                {
+                    let disposal = Disposal::new(removal, &item.file.name);
+                    let intact = existing.is_intact();
+                    runner.remove(directory, Task::Classify, disposal, &item.file, intact)?
+                }
+                _ => runner.relocate(directory, item)?,
+            };
+            if stopped {
+                return Ok(true);
+            }
+        }
     }
     job.report_now(Progress::new(Stage::Execute, "").count(runner.done, runner.total));
     Ok(false)
@@ -304,6 +332,53 @@ impl Runner<'_, '_> {
         }
     }
 
+    /// 분류 항목 하나를 대상 폴더로 옮긴다. 취소되어 처리하지 않았으면 `true`.
+    fn relocate(
+        &mut self,
+        directory: &DirectoryPlan,
+        item: &ClassifyMove,
+    ) -> Result<bool, CoreError> {
+        if self.job.is_cancelled() {
+            return Ok(true);
+        }
+        let file = &item.file;
+        self.job.report(
+            Progress::new(Stage::Execute, &directory.alias)
+                .count(self.done, self.total)
+                .current(&file.name),
+        );
+        let writer = &mut *self.writer;
+        let id = &directory.directory_id;
+        let target_dir = classify::folder_path(&directory.path, &item.folder);
+        let to = target_dir.join(&item.name);
+        let action = Action::Move {
+            from: file.path.clone(),
+            to: to.clone(),
+        };
+        // 대상 폴더는 계획을 만들 때 검증했지만, 디렉터리 밖으로 나가는 경로는 여기서도 막는다.
+        let inside = file.path.starts_with(&directory.path)
+            && classify::clean_folder(&item.folder).is_some();
+        let entry = if !inside {
+            let outcome = failed("outside the registered directory");
+            writer.record(id, Task::Classify, action, outcome, file.size)?
+        } else if let Some(reason) = changed_since_scan(file) {
+            let outcome = Outcome::Skipped { reason };
+            writer.record(id, Task::Classify, action, outcome, file.size)?
+        } else if let Err(e) = create_dirs(writer, id, Task::Classify, &directory.path, &target_dir)
+        {
+            writer.record(id, Task::Classify, action, failed(e), file.size)?
+        } else {
+            let pending = writer.begin(id, Task::Classify, action, file.size)?;
+            let outcome = move_file(&file.path, &to);
+            writer.complete(pending, outcome)?
+        };
+        if entry.result != Outcome::Done {
+            self.problems.push(entry);
+        }
+        self.done += 1;
+        Ok(false)
+    }
+
     /// 남긴 최신본의 이름에서 버전 표기를 뗀다. 같은 이름의 파일이 있으면 바꾸지 않는다. (FR-0003-22)
     fn rename(
         &mut self,
@@ -358,7 +433,7 @@ fn create_dirs(
             Ok(metadata) if metadata.is_dir() => continue,
             Ok(_) => {
                 return Err(std::io::Error::other(
-                    "the archive folder is a link or a file",
+                    "the target folder is a link or a file",
                 ));
             }
             Err(_) => {}
@@ -447,6 +522,7 @@ mod tests {
 
         fn plan(&self, removal: Removal) -> Plan {
             let mut preset = preset::built_ins().remove(0);
+            preset.classify = None;
             preset.dedupe.as_mut().unwrap().removal = removal;
             let target = Target {
                 directory: Directory {
@@ -1106,6 +1182,7 @@ mod tests {
         write_at(&sandbox.root, "메모_v1.txt", 11, 1);
         write_at(&sandbox.root, "메모_v2.txt", 11, 2);
         let mut preset = preset::built_ins().remove(0);
+        preset.classify = None;
         preset.versions = preset::built_ins().remove(1).versions;
         let target = Target {
             directory: Directory {
@@ -1139,5 +1216,287 @@ mod tests {
             .collect();
         assert_eq!(tasks, [Task::Dedupe, Task::Versions]);
         assert_eq!((report.run.trashed, report.run.undoable), (1, 1));
+    }
+
+    // ---- 자동 분류 (PRD-0005) ----
+
+    use crate::model::{ClassifyRule, Condition, OnConflict, Preset};
+
+    impl Sandbox {
+        /// 기본 "다운로드 정리" 프리셋(중복 제거 + 종류별 분류)을 고쳐 계획을 만든다.
+        fn classify_plan(&self, change: impl FnOnce(&mut Preset)) -> Plan {
+            let mut preset = preset::built_ins().remove(0);
+            change(&mut preset);
+            let target = Target {
+                directory: Directory {
+                    id: "d1".into(),
+                    path: self.root.clone(),
+                    alias: "테스트".into(),
+                    preset_id: Some(preset.id.clone()),
+                    include_subdirs: false,
+                },
+                preset: Some(preset),
+            };
+            plan::create(&[target], &HashCache::in_memory(), &Job::silent()).unwrap()
+        }
+
+        fn write(&self, relative: &str, content: &str) {
+            let path = self.root.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+    }
+
+    #[test]
+    fn files_move_into_their_category_folders_and_a_second_run_finds_nothing() {
+        let sandbox = Sandbox::empty();
+        for name in ["a.pdf", "b.jpg", "c.zip", "메모"] {
+            sandbox.write(name, name);
+        }
+        sandbox.write("기존 폴더/안.pdf", "inside");
+
+        let plan = sandbox.classify_plan(|_| {});
+        assert_eq!(count_changes(&plan), 3);
+        let report = sandbox.run(&plan);
+
+        assert_eq!(
+            sandbox.files(),
+            [
+                "기존 폴더/안.pdf",
+                "메모",
+                "문서/a.pdf",
+                "압축 파일/c.zip",
+                "이미지/b.jpg"
+            ]
+        );
+        assert!(report.problems.is_empty());
+        assert_eq!((summary(&report).done, report.run.undoable), (3, 3));
+        let entries = sandbox.history.entries(&report.run.id).unwrap();
+        assert!(entries.iter().all(|e| e.task == Task::Classify));
+
+        // 같은 디렉터리에 다시 실행하면 할 일이 없다. (FR-0005-22)
+        assert_eq!(count_changes(&sandbox.classify_plan(|_| {})), 0);
+    }
+
+    #[test]
+    fn undo_puts_classified_files_back_and_removes_the_new_folders() {
+        let sandbox = Sandbox::empty();
+        sandbox.write("a.pdf", "a");
+        sandbox.write("b.jpg", "b");
+        sandbox.write("문서/이미 있던.pdf", "x");
+        let before = sandbox.files();
+        let report = sandbox.run(&sandbox.classify_plan(|_| {}));
+
+        sandbox
+            .history
+            .undo(&report.run.id, None, &Job::silent())
+            .unwrap();
+
+        assert_eq!(sandbox.files(), before);
+        // 이 실행이 만든 폴더만 지운다.
+        assert!(!sandbox.exists("이미지"));
+        assert!(sandbox.exists("문서"));
+    }
+
+    #[test]
+    fn a_same_named_file_in_the_target_is_never_overwritten() {
+        let sandbox = Sandbox::empty();
+        sandbox.write("a.pdf", "new one");
+        sandbox.write("문서/a.pdf", "old one");
+
+        sandbox.run(&sandbox.classify_plan(|_| {}));
+
+        assert_eq!(sandbox.files(), ["문서/a (2).pdf", "문서/a.pdf"]);
+        let read = |name: &str| fs::read_to_string(sandbox.root.join(name)).unwrap();
+        assert_eq!(read("문서/a.pdf"), "old one");
+        assert_eq!(read("문서/a (2).pdf"), "new one");
+    }
+
+    #[test]
+    fn a_conflict_is_left_in_place_when_the_preset_skips_conflicts() {
+        let sandbox = Sandbox::empty();
+        sandbox.write("a.pdf", "new one");
+        sandbox.write("문서/a.pdf", "old one");
+        let plan = sandbox.classify_plan(|preset| {
+            preset.classify.as_mut().unwrap().on_conflict = OnConflict::Skip;
+        });
+
+        let report = sandbox.run(&plan);
+
+        assert_eq!(sandbox.files(), ["a.pdf", "문서/a.pdf"]);
+        assert_eq!(summary(&report).done, 0);
+    }
+
+    #[test]
+    fn an_identical_file_already_in_the_target_is_handled_as_a_duplicate() {
+        let sandbox = Sandbox::empty();
+        sandbox.write("a.pdf", "same bytes");
+        sandbox.write("문서/a.pdf", "same bytes");
+
+        let report = sandbox.run(&sandbox.classify_plan(|_| {}));
+
+        // 옮기지 않고 프리셋의 중복 처리 방식(휴지통)을 따른다.
+        assert_eq!(sandbox.files(), ["문서/a.pdf"]);
+        assert_eq!(sandbox.trash.trashed.lock().unwrap().len(), 1);
+        assert_eq!((report.run.trashed, report.run.undoable), (1, 0));
+    }
+
+    #[test]
+    fn the_duplicate_stays_when_the_copy_in_the_target_changed() {
+        let sandbox = Sandbox::empty();
+        sandbox.write("a.pdf", "same bytes");
+        sandbox.write("문서/a.pdf", "same bytes");
+        let plan = sandbox.classify_plan(|_| {});
+        sandbox.write("문서/a.pdf", "edited later");
+
+        let report = sandbox.run(&plan);
+
+        assert!(sandbox.exists("a.pdf"));
+        assert_eq!(
+            report.problems[0].result,
+            Outcome::Skipped {
+                reason: SkipReason::KeepChanged
+            }
+        );
+    }
+
+    #[test]
+    fn date_variables_use_the_modified_date() {
+        let sandbox = Sandbox::empty();
+        write_at(&sandbox.root, "IMG_1.jpg", 12, 3);
+        let plan = sandbox.classify_plan(|preset| {
+            let classify = preset.classify.as_mut().unwrap();
+            classify.rules = vec![ClassifyRule {
+                id: "r1".into(),
+                conditions: vec![Condition::Category {
+                    name: "이미지".into(),
+                }],
+                target: "{연도}/{월}".into(),
+            }];
+        });
+
+        sandbox.run(&plan);
+
+        assert_eq!(sandbox.files(), ["2026/12/IMG_1.jpg"]);
+    }
+
+    #[test]
+    fn a_file_changed_after_the_scan_is_not_moved() {
+        let sandbox = Sandbox::empty();
+        sandbox.write("a.pdf", "a");
+        sandbox.write("b.pdf", "b");
+        let plan = sandbox.classify_plan(|_| {});
+        sandbox.write("a.pdf", "edited after the scan");
+        fs::remove_file(sandbox.root.join("b.pdf")).unwrap();
+
+        let report = sandbox.run(&plan);
+
+        assert_eq!(sandbox.files(), ["a.pdf"]);
+        assert_eq!(summary(&report).skipped, 2);
+    }
+
+    #[test]
+    fn excluded_and_retargeted_moves_are_respected() {
+        let sandbox = Sandbox::empty();
+        sandbox.write("a.pdf", "a");
+        sandbox.write("b.pdf", "b");
+        let mut plan = sandbox.classify_plan(|_| {});
+        let id = |plan: &Plan, name: &str| {
+            let moves = &plan.directories[0].classify.as_ref().unwrap().moves;
+            moves
+                .iter()
+                .find(|m| m.file.name == name)
+                .unwrap()
+                .id
+                .clone()
+        };
+        plan.apply(PlanEdit::Move {
+            directory_id: "d1".into(),
+            move_id: id(&plan, "a.pdf"),
+            included: false,
+        })
+        .unwrap();
+        plan.apply(PlanEdit::Target {
+            directory_id: "d1".into(),
+            move_id: id(&plan, "b.pdf"),
+            folder: "계약/2026".into(),
+        })
+        .unwrap();
+
+        sandbox.run(&plan);
+
+        assert_eq!(sandbox.files(), ["a.pdf", "계약/2026/b.pdf"]);
+    }
+
+    #[test]
+    fn all_three_tasks_run_in_order_in_one_directory() {
+        let sandbox = Sandbox::empty();
+        sandbox.write("x.pdf", "same");
+        sandbox.write("x (1).pdf", "same");
+        write_at(&sandbox.root, "보고서_v1.pdf", 11, 1);
+        write_at(&sandbox.root, "보고서_v2.pdf", 11, 2);
+        let plan = sandbox.classify_plan(|preset| {
+            preset.versions = preset::built_ins().remove(1).versions;
+        });
+
+        let report = sandbox.run(&plan);
+
+        assert_eq!(
+            sandbox.files(),
+            [
+                "_이전 버전/보고서_v1_20261101.pdf",
+                "문서/x.pdf",
+                "문서/보고서_v2.pdf"
+            ]
+        );
+        assert!(report.problems.is_empty());
+        let mut tasks: Vec<Task> = sandbox
+            .history
+            .entries(&report.run.id)
+            .unwrap()
+            .iter()
+            .filter(|e| !matches!(e.action, Action::CreateDir { .. }))
+            .map(|e| e.task)
+            .collect();
+        tasks.dedup();
+        assert_eq!(tasks, [Task::Dedupe, Task::Versions, Task::Classify]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_behind_a_linked_folder_is_not_grounds_for_removal() {
+        let sandbox = Sandbox::empty();
+        let outside = sandbox.temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("a.pdf"), "same bytes").unwrap();
+        sandbox.write("a.pdf", "same bytes");
+        std::os::unix::fs::symlink(&outside, sandbox.root.join("문서")).unwrap();
+
+        let plan = sandbox.classify_plan(|_| {});
+        assert_eq!(count_changes(&plan), 0);
+        let report = sandbox.run(&plan);
+
+        assert!(sandbox.exists("a.pdf"));
+        assert!(sandbox.trash.trashed.lock().unwrap().is_empty());
+        assert_eq!(summary(&report).done, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_target_folder_replaced_by_a_link_after_the_scan_stops_the_duplicate_removal() {
+        let sandbox = Sandbox::empty();
+        sandbox.write("a.pdf", "same bytes");
+        sandbox.write("문서/a.pdf", "same bytes");
+        let plan = sandbox.classify_plan(|_| {});
+        // 스캔 뒤에 대상 폴더가 같은 파일을 담은 바깥 폴더의 링크로 바뀌었다.
+        let outside = sandbox.temp.path().join("outside");
+        fs::rename(sandbox.root.join("문서"), &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, sandbox.root.join("문서")).unwrap();
+
+        let report = sandbox.run(&plan);
+
+        assert!(sandbox.exists("a.pdf"));
+        assert!(sandbox.trash.trashed.lock().unwrap().is_empty());
+        assert_eq!(summary(&report).failed, 1);
     }
 }

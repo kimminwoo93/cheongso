@@ -204,16 +204,20 @@ type VersionGroup = {
 
 type ClassifyPlan = {
   moves: ClassifyMove[];
-  newFolders: string[];
-  unmatchedCount: number;
+  newFolders: string[]; // 실행하면 새로 만들어질 폴더 (상대 경로)
+  unmatchedCount: number; // 규칙에 걸리지 않아 남는 파일 수
+  recentCount: number; // 최근에 수정되어 건너뛴 파일 수 (FR-0005-27)
+  duplicates: Removal | null; // 같은 내용의 파일을 처리하는 방식. null이면 내용을 비교하지 않음
 };
 type ClassifyMove = {
   id: string;
   file: FileEntry;
   ruleId: string | null;
-  targetPath: string; // 충돌 처리까지 반영한 최종 경로
-  renamed: boolean;
-  included: boolean;
+  folder: string; // 대상 폴더, 디렉터리 기준 상대 경로 (`/` 구분)
+  name: string; // 대상 폴더에서의 파일명. 충돌 처리까지 반영
+  conflict: "renamed" | "skipped" | "duplicate" | null;
+  customFolder: boolean; // 미리보기에서 대상 폴더를 바꿨다
+  included: boolean; // conflict가 "skipped"면 값과 무관하게 실행하지 않는다
 };
 ```
 
@@ -237,10 +241,12 @@ type PlanEdit =
       task: "dedupe" | "versions";
       groupId: string;
       keep: string[];
-    };
+    }
+  | { kind: "move"; directoryId: string; moveId: string; included: boolean }
+  | { kind: "target"; directoryId: string; moveId: string; folder: string };
 ```
 
-중복 그룹을 편집하면 코어는 그 디렉터리의 버전 그룹을 다시 계산한다(중복 제거가 가져가는 파일이 달라지므로). 파일 구성이 그대로인 버전 그룹은 사용자의 편집을 유지한다.
+앞 작업을 편집하면 코어는 그 디렉터리의 뒤 작업을 다시 계산한다(앞 작업이 가져가는 파일이 달라지므로): 중복 그룹을 고치면 버전 그룹과 분류 항목을, 버전 그룹을 고치면 분류 항목을 다시 만든다. 파일 구성이 그대로인 버전 그룹과, 사용자가 제외했거나 대상 폴더를 바꾼 분류 항목은 편집을 유지한다.
 
 계획은 메모리에만 있고 한 번 실행하면 사라진다. 미리보기는 한 번에 하나다.
 

@@ -4,10 +4,13 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as api from "../api";
 import type {
+  ClassifyMove,
+  ClassifyPlan,
   FileEntry,
   Plan,
   Run,
@@ -63,6 +66,7 @@ function plan(change: Partial<Plan["directories"][number]> = {}): Plan {
           ],
         },
         versions: null,
+        classify: null,
         ...change,
       },
     ],
@@ -462,4 +466,140 @@ test("중복 제거와 파일 최신화를 한 디렉터리에서 함께 보여�
   ).toBeTruthy();
   expect(screen.getByRole("region", { name: "파일 최신화" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "4건 실행" })).toBeTruthy();
+});
+
+const move = (
+  name: string,
+  folder: string,
+  change: Partial<ClassifyMove> = {},
+): ClassifyMove => ({
+  id: `m-${name}`,
+  file: file(name),
+  ruleId: "r1",
+  folder,
+  name,
+  conflict: null,
+  customFolder: false,
+  included: true,
+  ...change,
+});
+
+function classifyPlan(change: Partial<ClassifyPlan> = {}): Plan {
+  return plan({
+    dedupe: null,
+    classify: {
+      moves: [
+        move("보고서.pdf", "문서"),
+        move("a.pdf", "문서", { name: "a (2).pdf", conflict: "renamed" }),
+        move("IMG_1.jpg", "이미지/2026"),
+      ],
+      newFolders: ["이미지", "이미지/2026"],
+      unmatchedCount: 9,
+      recentCount: 0,
+      duplicates: { kind: "trash" },
+      ...change,
+    },
+  });
+}
+
+test("분류 계획은 대상 폴더별로 묶어 보여준다", async () => {
+  mock.createPlan.mockResolvedValue(classifyPlan());
+  show();
+
+  expect(
+    await screen.findByText(
+      "3개 파일 이동 · 폴더 2개 새로 만듦 · 규칙에 맞지 않아 남는 파일 9개",
+    ),
+  ).toBeTruthy();
+  expect(screen.getByText("문서/ (2)")).toBeTruthy();
+  const images = screen.getByText("이미지/2026/ (1)");
+  expect(within(images).getByText("새 폴더")).toBeTruthy();
+  expect(
+    screen.getByText("→ a (2).pdf · 같은 이름이 있어 이름 변경"),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "3건 실행" })).toBeTruthy();
+});
+
+test("분류 항목을 제외하는 편집을 보낸다", async () => {
+  mock.createPlan.mockResolvedValue(classifyPlan());
+  const edited = classifyPlan();
+  edited.directories[0].classify!.moves[0].included = false;
+  mock.updatePlan.mockResolvedValue(edited);
+  show();
+
+  fireEvent.click(
+    await screen.findByRole("checkbox", { name: "보고서.pdf 옮기기" }),
+  );
+
+  expect(mock.updatePlan).toHaveBeenCalledWith("plan1", {
+    kind: "move",
+    directoryId: "d1",
+    moveId: "m-보고서.pdf",
+    included: false,
+  });
+  expect(await screen.findByRole("button", { name: "2건 실행" })).toBeTruthy();
+});
+
+test("분류 항목의 대상 폴더를 바꾼다", async () => {
+  mock.createPlan.mockResolvedValue(classifyPlan());
+  mock.updatePlan.mockResolvedValue(classifyPlan());
+  show();
+
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "IMG_1.jpg 대상 폴더 변경",
+    }),
+  );
+  const input = screen.getByRole<HTMLInputElement>("textbox", {
+    name: "IMG_1.jpg 대상 폴더",
+  });
+  expect(input.value).toBe("이미지/2026");
+  fireEvent.change(input, { target: { value: "여행/제주" } });
+  fireEvent.click(screen.getByRole("button", { name: "확인" }));
+
+  expect(mock.updatePlan).toHaveBeenCalledWith("plan1", {
+    kind: "target",
+    directoryId: "d1",
+    moveId: "m-IMG_1.jpg",
+    folder: "여행/제주",
+  });
+});
+
+test("건너뛰는 충돌과 중복은 사유를 보여주고 건너뛴 항목은 고를 수 없다", async () => {
+  mock.createPlan.mockResolvedValue(
+    classifyPlan({
+      moves: [
+        move("a.pdf", "문서", { conflict: "skipped" }),
+        move("b.pdf", "문서", { conflict: "duplicate" }),
+        move("c.pdf", "기타", { conflict: "blocked" }),
+      ],
+      newFolders: [],
+      unmatchedCount: 0,
+    }),
+  );
+  show();
+
+  expect(await screen.findByText("같은 이름이 있어 옮기지 않음")).toBeTruthy();
+  expect(
+    screen.getByText("같은 내용의 파일이 이미 있어 휴지통으로"),
+  ).toBeTruthy();
+  const skipped = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "a.pdf 옮기기",
+  });
+  expect(skipped.checked || !skipped.disabled).toBe(false);
+  expect(
+    screen.getByText("대상 폴더 이름의 파일이나 링크가 있어 옮길 수 없음"),
+  ).toBeTruthy();
+  expect(screen.getByText("기타/ (0)")).toBeTruthy();
+  expect(screen.getByText("1개 파일 이동")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "1건 실행" })).toBeTruthy();
+});
+
+test("옮길 파일이 없으면 없다고 알린다", async () => {
+  mock.createPlan.mockResolvedValue(
+    classifyPlan({ moves: [], newFolders: [], unmatchedCount: 0 }),
+  );
+  show();
+  expect(await screen.findByText("옮길 파일이 없습니다.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /건 실행/ })).toBeNull();
 });

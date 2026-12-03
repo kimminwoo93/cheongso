@@ -72,6 +72,25 @@ export const ko = {
     modified: (when: string) => `수정 ${when}`,
     created: (when: string) => `생성 ${when}`,
     nothingVersions: "정리할 구버전이 없습니다.",
+    classifyTitle: "자동 분류",
+    nothingClassify: "옮길 파일이 없습니다.",
+    movesSummary: (count: string) => `${count}개 파일 이동`,
+    newFoldersSummary: (count: string) => `폴더 ${count}개 새로 만듦`,
+    unmatchedSummary: (count: string) =>
+      `규칙에 맞지 않아 남는 파일 ${count}개`,
+    recentSummary: (count: string) => `최근 수정되어 건너뛴 파일 ${count}개`,
+    folderTitle: (folder: string, count: string) => `${folder}/ (${count})`,
+    newFolder: "새 폴더",
+    moveLabel: (name: string) => `${name} 옮기기`,
+    renamedHint: "같은 이름이 있어 이름 변경",
+    skippedHint: "같은 이름이 있어 옮기지 않음",
+    blockedHint: "대상 폴더 이름의 파일이나 링크가 있어 옮길 수 없음",
+    duplicateTrashHint: "같은 내용의 파일이 이미 있어 휴지통으로",
+    duplicateArchiveHint: "같은 내용의 파일이 이미 있어 보관 폴더로",
+    changeFolder: "대상 폴더 변경",
+    changeFolderLabel: (name: string) => `${name} 대상 폴더`,
+    apply: "확인",
+    moreFiles: (count: string) => `파일 ${count}개 더 보기`,
     toTrash: (count: string) => `${count}개 파일을 휴지통으로`,
     toArchive: (count: string, folder: string) =>
       `${count}개 파일을 보관 폴더(${folder})로`,
@@ -326,7 +345,7 @@ export function describeError(error: unknown): string {
     case "runNotFound":
       return "실행 이력을 찾을 수 없습니다.";
     case "invalidEdit":
-      return "적용할 수 없는 변경입니다. 그룹마다 파일을 하나 이상 남겨야 합니다.";
+      return "적용할 수 없는 변경입니다. 그룹마다 파일을 하나 이상 남겨야 하고, 대상 폴더는 디렉터리 안의 상대 경로여야 합니다.";
     case "busy":
       return "다른 정리 작업이 진행 중입니다.";
     case "cancelled":

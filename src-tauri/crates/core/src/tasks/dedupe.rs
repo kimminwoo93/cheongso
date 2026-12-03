@@ -153,7 +153,7 @@ fn hash_all<'a>(
 
 /// 파일을 스트리밍으로 해시한다. `limit`이 있으면 앞부분만 읽는다.
 /// 읽을 수 없으면 `None`, 취소되면 오류다. (NFR-0004-02)
-fn hash_file(
+pub(crate) fn hash_file(
     path: &Path,
     limit: Option<u64>,
     job: &Job,

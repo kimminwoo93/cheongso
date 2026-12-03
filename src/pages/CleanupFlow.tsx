@@ -4,6 +4,8 @@
 import { useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import type {
+  ClassifyMove,
+  ClassifyPlan,
   DirectoryPlan,
   DuplicateGroup,
   JournalEntry,
@@ -29,6 +31,9 @@ const t = ko.clean;
 
 /** 한 번에 그리는 그룹 수. 더 보기로 늘린다. */
 const GROUP_PAGE = 100;
+
+/** 한 번에 그리는 분류 항목 수. */
+const FILE_PAGE = 300;
 
 type Stage =
   | {
@@ -191,14 +196,25 @@ function taskViews(directory: DirectoryPlan): TaskView[] {
 const removedRows = (group: GroupView) =>
   group.rows.filter((row) => !group.keep.includes(row.path));
 
-/** 실행하면 제거될 파일. 포함된 디렉터리·그룹에서 남기지 않는 파일이다. */
-function removals(plan: Plan) {
+/** 실행할 분류 항목. 건너뛰기로 정해진 충돌은 포함 여부와 무관하게 실행하지 않는다. */
+const isUnmovable = (move: ClassifyMove) =>
+  move.conflict === "skipped" || move.conflict === "blocked";
+
+const isActiveMove = (move: ClassifyMove) =>
+  move.included && !isUnmovable(move);
+
+/** 실행하면 수행할 변경의 수: 치울 파일과 옮길 파일. */
+function countChanges(plan: Plan) {
   return plan.directories
     .filter((directory) => directory.included && directory.skipped === null)
-    .flatMap(taskViews)
-    .flatMap((view) => view.groups)
-    .filter((group) => group.included)
-    .flatMap(removedRows);
+    .reduce((sum, directory) => {
+      const removed = taskViews(directory)
+        .flatMap((view) => view.groups)
+        .filter((group) => group.included)
+        .flatMap(removedRows).length;
+      const moved = directory.classify?.moves.filter(isActiveMove).length ?? 0;
+      return sum + removed + moved;
+    }, 0);
 }
 
 export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
@@ -379,19 +395,18 @@ function Preview(props: {
   onExecute: () => void;
 }) {
   const { plan } = props;
-  const targets = removals(plan);
-  const bytes = targets.reduce((sum, file) => sum + file.size, 0);
-  const hasGroups = plan.directories.some((directory) =>
-    taskViews(directory).some((view) => view.groups.length > 0),
+  const count = countChanges(plan);
+  const hasChanges = plan.directories.some(
+    (directory) =>
+      taskViews(directory).some((view) => view.groups.length > 0) ||
+      (directory.classify?.moves.length ?? 0) > 0,
   );
 
   return (
     <>
       <header className="page-header">
         <h1>{t.planTitle}</h1>
-        <span className="muted">
-          {formatCount(targets.length)}건 · {formatBytes(bytes)}
-        </span>
+        <span className="muted">{formatCount(count)}건</span>
       </header>
       <div className="flow-body">
         {plan.directories.map((directory) => (
@@ -408,14 +423,14 @@ function Preview(props: {
         <button type="button" onClick={props.onClose}>
           {t.close}
         </button>
-        {hasGroups && (
+        {hasChanges && (
           <button
             type="button"
             className="primary"
-            disabled={targets.length === 0}
+            disabled={count === 0}
             onClick={props.onExecute}
           >
-            {t.execute(formatCount(targets.length))}
+            {t.execute(formatCount(count))}
           </button>
         )}
       </footer>
@@ -482,7 +497,159 @@ function DirectorySection(props: {
           }
         />
       ))}
+      {directory.classify && (
+        <ClassifySection
+          plan={directory.classify}
+          active={directory.included}
+          onEdit={(edit) => onEdit({ ...edit, directoryId })}
+        />
+      )}
     </section>
+  );
+}
+
+type ClassifyEdit =
+  | { kind: "move"; moveId: string; included: boolean }
+  | { kind: "target"; moveId: string; folder: string };
+
+function ClassifySection(props: {
+  plan: ClassifyPlan;
+  active: boolean;
+  onEdit: (edit: ClassifyEdit) => void;
+}) {
+  const { plan } = props;
+  const [shown, setShown] = useState(FILE_PAGE);
+  const moving = plan.moves.filter(isActiveMove);
+  const summary = [
+    t.movesSummary(formatCount(moving.length)),
+    plan.newFolders.length > 0 &&
+      t.newFoldersSummary(formatCount(plan.newFolders.length)),
+    plan.unmatchedCount > 0 &&
+      t.unmatchedSummary(formatCount(plan.unmatchedCount)),
+    plan.recentCount > 0 && t.recentSummary(formatCount(plan.recentCount)),
+  ].filter(Boolean);
+
+  // 대상 폴더별로 묶는다. (FR-0005-25)
+  const folders = new Map<string, ClassifyMove[]>();
+  for (const move of plan.moves.slice(0, shown)) {
+    folders.set(move.folder, [...(folders.get(move.folder) ?? []), move]);
+  }
+  /** 그 폴더로 실제로 갈 파일 수. */
+  const total = (folder: string) =>
+    moving.filter((move) => move.folder === folder).length;
+
+  return (
+    <section className="plan-task" aria-label={t.classifyTitle}>
+      <h3>{t.classifyTitle}</h3>
+      {plan.moves.length + plan.unmatchedCount + plan.recentCount === 0 ? (
+        <p className="muted">{t.nothingClassify}</p>
+      ) : (
+        <p className="muted">{summary.join(" · ")}</p>
+      )}
+      {props.active &&
+        [...folders.entries()]
+          .sort(([a], [b]) => a.localeCompare(b, "ko"))
+          .map(([folder, moves]) => (
+            <details key={folder} className="group" open>
+              <summary className="group-title">
+                {t.folderTitle(folder, formatCount(total(folder)))}
+                {plan.newFolders.includes(folder) && (
+                  <span className="badge">{t.newFolder}</span>
+                )}
+              </summary>
+              <ul>
+                {moves.map((move) => (
+                  <MoveRow
+                    key={move.id}
+                    move={move}
+                    duplicates={plan.duplicates}
+                    onEdit={props.onEdit}
+                  />
+                ))}
+              </ul>
+            </details>
+          ))}
+      {props.active && plan.moves.length > shown && (
+        <button type="button" onClick={() => setShown(shown + FILE_PAGE)}>
+          {t.moreFiles(formatCount(plan.moves.length - shown))}
+        </button>
+      )}
+    </section>
+  );
+}
+
+function MoveRow(props: {
+  move: ClassifyMove;
+  duplicates: Removal | null;
+  onEdit: (edit: ClassifyEdit) => void;
+}) {
+  const { move } = props;
+  /** 대상 폴더를 고치는 중이면 입력 중인 값. */
+  const [folder, setFolder] = useState<string | null>(null);
+  const hint = {
+    renamed: `→ ${move.name} · ${t.renamedHint}`,
+    skipped: t.skippedHint,
+    blocked: t.blockedHint,
+    duplicate:
+      props.duplicates?.kind === "archive"
+        ? t.duplicateArchiveHint
+        : t.duplicateTrashHint,
+  };
+
+  return (
+    <li className={isActiveMove(move) ? "kept" : "removed"}>
+      <label className="check">
+        <input
+          type="checkbox"
+          aria-label={t.moveLabel(move.file.name)}
+          checked={isActiveMove(move)}
+          disabled={isUnmovable(move)}
+          onChange={(event) =>
+            props.onEdit({
+              kind: "move",
+              moveId: move.id,
+              included: event.target.checked,
+            })
+          }
+        />
+      </label>
+      <span className="name" title={move.file.path}>
+        {move.file.name}
+        {move.conflict !== null && (
+          <span className="target"> {hint[move.conflict]}</span>
+        )}
+      </span>
+      {folder === null ? (
+        <button
+          type="button"
+          className="link"
+          aria-label={`${move.file.name} ${t.changeFolder}`}
+          onClick={() => setFolder(move.folder)}
+        >
+          {t.changeFolder}
+        </button>
+      ) : (
+        <form
+          className="inline-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            props.onEdit({ kind: "target", moveId: move.id, folder });
+            setFolder(null);
+          }}
+        >
+          <input
+            aria-label={t.changeFolderLabel(move.file.name)}
+            value={folder}
+            autoFocus
+            onChange={(event) => setFolder(event.target.value)}
+          />
+          <button type="submit">{t.apply}</button>
+          <button type="button" onClick={() => setFolder(null)}>
+            {t.cancel}
+          </button>
+        </form>
+      )}
+    </li>
   );
 }
 
