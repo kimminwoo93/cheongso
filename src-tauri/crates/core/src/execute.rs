@@ -506,7 +506,6 @@ mod tests {
     use crate::plan::{self, PlanEdit, PlanPreset, SkipDirectory, Target};
     use crate::preset;
     use crate::settings::Retention;
-    use std::fs::File;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
@@ -2424,7 +2423,7 @@ mod tests {
         let other = pair.two.join("문서.txt");
         for path in [&kept, &other] {
             fs::write(path, "the only content").unwrap();
-            let file = File::options().write(true).open(path).unwrap();
+            let file = fs::File::options().write(true).open(path).unwrap();
             file.set_modified(
                 std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000),
             )
