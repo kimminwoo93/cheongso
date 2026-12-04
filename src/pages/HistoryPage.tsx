@@ -20,8 +20,11 @@ type Props = {
 
 function badge(run: Run): string | null {
   if (run.finishedMs === null) return t.unfinishedBadge;
+  // 휴지통으로 보낸 파일은 앱이 되돌리지 못하므로, 있으면 다 되돌린 것이 아니다.
   if (run.undoneMs !== null)
-    return run.undoable === 0 ? t.undoneBadge : t.partlyUndoneBadge;
+    return run.undoable === 0 && run.trashed === 0
+      ? t.undoneBadge
+      : t.partlyUndoneBadge;
   return run.cancelled ? t.stoppedBadge : null;
 }
 

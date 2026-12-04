@@ -152,9 +152,9 @@ pub struct LastRun {
 #[serde(rename_all = "camelCase")]
 pub enum Undone {
     No,
-    /// 되돌린 것이 있지만 되돌릴 수 있는 이동이 아직 남았다.
+    /// 되돌린 것이 있지만, 되돌리지 못한 이동이나 휴지통으로 보낸 파일이 남았다.
     Partly,
-    /// 되돌릴 수 있는 이동을 모두 되돌렸다. 휴지통으로 보낸 파일은 남아 있을 수 있다.
+    /// 이 디렉터리의 변경을 모두 되돌렸다.
     All,
 }
 
@@ -621,10 +621,16 @@ fn undone_state(entries: &[JournalEntry], directory_id: &str) -> Undone {
                 && matches!(e.action, Action::Move { .. })
         })
     };
+    // 휴지통으로 보낸 파일은 앱이 되돌리지 못한다. 하나라도 있으면 다 되돌린 것이 아니다.
+    let trashed = entries.iter().any(|e| {
+        e.directory_id == directory_id
+            && e.result == Outcome::Done
+            && matches!(e.action, Action::Trash { .. })
+    });
     let undone = moves().filter(|e| e.undone).count();
     if undone == 0 {
         Undone::No
-    } else if undone == moves().count() {
+    } else if undone == moves().count() && !trashed {
         Undone::All
     } else {
         Undone::Partly
@@ -674,4 +680,56 @@ fn write_journal(path: &Path, entries: &[JournalEntry]) -> Result<(), CoreError>
     file.sync_all().map_err(fail)?;
     drop(file);
     fs::rename(&temporary, path).map_err(fail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(directory_id: &str, action: Action, undone: bool) -> JournalEntry {
+        JournalEntry {
+            seq: 0,
+            directory_id: directory_id.into(),
+            task: Task::Dedupe,
+            action,
+            result: Outcome::Done,
+            bytes: 0,
+            undone,
+        }
+    }
+
+    fn moved(directory_id: &str, undone: bool) -> JournalEntry {
+        let action = Action::Move {
+            from: "a".into(),
+            to: "b".into(),
+        };
+        entry(directory_id, action, undone)
+    }
+
+    fn trashed(directory_id: &str) -> JournalEntry {
+        entry(directory_id, Action::Trash { path: "c".into() }, false)
+    }
+
+    #[test]
+    fn a_directory_counts_as_undone_only_when_nothing_of_it_is_left_changed() {
+        let entries = [moved("d1", true), moved("d1", true), moved("d2", false)];
+        assert_eq!(undone_state(&entries, "d1"), Undone::All);
+        assert_eq!(undone_state(&entries, "d2"), Undone::No);
+
+        let entries = [moved("d1", true), moved("d1", false)];
+        assert_eq!(undone_state(&entries, "d1"), Undone::Partly);
+    }
+
+    #[test]
+    fn files_left_in_the_trash_make_the_undo_partial() {
+        // 이동은 다 되돌렸어도 휴지통으로 보낸 파일은 그대로다.
+        let entries = [moved("d1", true), trashed("d1"), trashed("d2")];
+        assert_eq!(undone_state(&entries, "d1"), Undone::Partly);
+        // 되돌아온 것이 하나도 없으면 되돌렸다고 하지 않는다.
+        assert_eq!(undone_state(&entries, "d2"), Undone::No);
+
+        // 다른 디렉터리의 휴지통 항목은 상관없다.
+        let entries = [moved("d1", true), trashed("d2")];
+        assert_eq!(undone_state(&entries, "d1"), Undone::All);
+    }
 }

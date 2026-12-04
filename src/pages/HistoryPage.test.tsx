@@ -98,6 +98,17 @@ test("가장 최근 실행을 선택해 변경 항목을 보여준다", async ()
   expect(screen.queryByText("/data/dl/_중복")).toBeNull();
 });
 
+test("휴지통으로 보낸 파일이 있으면 되돌린 실행도 일부 되돌림으로 표시한다", async () => {
+  mock.listHistory.mockResolvedValue([
+    run("r1", { undoable: 0, trashed: 2, undoneMs: 9 }),
+    run("r2", { undoable: 0, trashed: 0, undoneMs: 9 }),
+  ]);
+  render(<HistoryPage />);
+
+  expect(await screen.findByText("일부 되돌림")).toBeTruthy();
+  expect(screen.getByText("되돌림")).toBeTruthy();
+});
+
 test("지정한 실행을 처음부터 선택한다", async () => {
   mock.listHistory.mockResolvedValue([run("r1"), run("r2")]);
   render(<HistoryPage initialRunId="r2" />);
