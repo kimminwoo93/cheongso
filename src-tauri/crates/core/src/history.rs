@@ -4,7 +4,7 @@
 //! 저널은 변경 하나를 수행할 때마다 한 줄씩 추가 기록하므로, 실행 도중 앱이 죽어도
 //! 수행된 변경이 남는다. (NFR-0000-03)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -143,6 +143,19 @@ pub struct LastRun {
     pub run_id: String,
     pub finished_ms: i64,
     pub summary: RunSummary,
+    /// 이 디렉터리의 변경을 되돌렸는지. 요약의 건수는 되돌리기 전 그대로다.
+    pub undone: Undone,
+}
+
+/// 한 디렉터리의 변경이 얼마나 되돌려졌는지.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Undone {
+    No,
+    /// 되돌린 것이 있지만 되돌릴 수 있는 이동이 아직 남았다.
+    Partly,
+    /// 되돌릴 수 있는 이동을 모두 되돌렸다. 휴지통으로 보낸 파일은 남아 있을 수 있다.
+    All,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -210,10 +223,14 @@ impl History {
     /// 디렉터리별 마지막으로 끝난 실행.
     pub fn last_runs(&self) -> Result<HashMap<String, LastRun>, CoreError> {
         let mut last = HashMap::new();
+        let mut undone_runs = HashSet::new();
         for run in self.runs()?.into_iter().rev() {
             let Some(finished_ms) = run.finished_ms else {
                 continue;
             };
+            if run.undone_ms.is_some() {
+                undone_runs.insert(run.id.clone());
+            }
             for directory in run.directories {
                 last.insert(
                     directory.directory_id,
@@ -221,9 +238,23 @@ impl History {
                         run_id: run.id.clone(),
                         finished_ms,
                         summary: directory.summary,
+                        undone: Undone::No,
                     },
                 );
             }
+        }
+        // 되돌린 적이 있는 실행만 저널을 읽는다. 어느 디렉터리를 되돌렸는지는 저널에만 있다.
+        let mut journals: HashMap<String, Vec<JournalEntry>> = HashMap::new();
+        for (directory_id, run) in last.iter_mut() {
+            if !undone_runs.contains(&run.run_id) {
+                continue;
+            }
+            if !journals.contains_key(&run.run_id) {
+                // 저널을 읽지 못하면 되돌렸는지 알 수 없다. 요약만 보여준다.
+                let entries = read_journal(&self.journal_path(&run.run_id)).unwrap_or_default();
+                journals.insert(run.run_id.clone(), entries);
+            }
+            run.undone = undone_state(&journals[&run.run_id], directory_id);
         }
         Ok(last)
     }
@@ -580,6 +611,24 @@ fn move_back(current: &Path, original: &Path) -> Outcome {
         };
     }
     move_file(current, original)
+}
+
+fn undone_state(entries: &[JournalEntry], directory_id: &str) -> Undone {
+    let moves = || {
+        entries.iter().filter(move |e| {
+            e.directory_id == directory_id
+                && matches!(e.result, Outcome::Done | Outcome::Pending)
+                && matches!(e.action, Action::Move { .. })
+        })
+    };
+    let undone = moves().filter(|e| e.undone).count();
+    if undone == 0 {
+        Undone::No
+    } else if undone == moves().count() {
+        Undone::All
+    } else {
+        Undone::Partly
+    }
 }
 
 fn count_undoable(entries: &[JournalEntry]) -> u64 {

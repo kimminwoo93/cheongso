@@ -660,6 +660,7 @@ mod tests {
         let last = sandbox.history.last_runs().unwrap();
         assert_eq!(last["d1"].run_id, report.run.id);
         assert_eq!(last["d1"].summary.done, 2);
+        assert_eq!(last["d1"].undone, crate::history::Undone::No);
         assert_eq!(sandbox.history.entries("nope"), Err(CoreError::RunNotFound));
     }
 
@@ -902,6 +903,37 @@ mod tests {
         );
         assert!(sandbox.exists("_중복/b.txt"));
         assert_eq!(undone.run.undoable, 1);
+        // 디렉터리 리스트는 다 되돌리지 못했다고 알린다.
+        let last = sandbox.history.last_runs().unwrap();
+        assert_eq!(last["d1"].undone, crate::history::Undone::Partly);
+    }
+
+    #[test]
+    fn a_lost_journal_does_not_break_the_last_run_summary() {
+        let sandbox = Sandbox::new();
+        let report = sandbox.run(&sandbox.plan(archive()));
+        sandbox
+            .history
+            .undo(&report.run.id, None, &Job::silent())
+            .unwrap();
+        let last = sandbox.history.last_runs().unwrap();
+        assert_eq!(last["d1"].undone, crate::history::Undone::All);
+        // 화면이 받는 값의 표기를 고정한다.
+        assert_eq!(
+            serde_json::to_value(&last["d1"]).unwrap()["undone"],
+            serde_json::json!("all")
+        );
+
+        // 저널이 없어지면 되돌렸는지 알 수 없다. 목록은 그대로 나오고 표시만 빠진다.
+        for entry in fs::read_dir(sandbox.root.with_file_name("history")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|x| x == "jsonl") {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        let last = sandbox.history.last_runs().unwrap();
+        assert_eq!(last["d1"].run_id, report.run.id);
+        assert_eq!(last["d1"].undone, crate::history::Undone::No);
     }
 
     #[test]
@@ -917,6 +949,9 @@ mod tests {
         assert_eq!(undone.restored, 0);
         assert_eq!(undone.run.trashed, 2);
         assert_eq!(sandbox.files(), ["a.txt", "unique.txt"]);
+        // 되돌아온 것이 없으니 되돌렸다고 표시하지 않는다.
+        let last = sandbox.history.last_runs().unwrap();
+        assert_eq!(last["d1"].undone, crate::history::Undone::No);
     }
 
     /// 파일 하나를 휴지통으로 보낸 직후 작업을 취소한다.
@@ -1813,8 +1848,14 @@ mod tests {
         assert!(work.join("a_v1.txt").exists());
         assert!(!work.join("_이전 버전").exists());
         assert!(sandbox.exists("_중복/b.txt"));
+        // 마지막 실행 요약도 되돌린 디렉터리만 되돌렸다고 알린다.
+        let last = sandbox.history.last_runs().unwrap();
+        assert_eq!(last["d2"].undone, crate::history::Undone::All);
+        assert_eq!(last["d1"].undone, crate::history::Undone::No);
 
         sandbox.history.undo(&report.run.id, None, &job).unwrap();
+        let last = sandbox.history.last_runs().unwrap();
+        assert_eq!(last["d1"].undone, crate::history::Undone::All);
         assert_eq!(
             sandbox.files(),
             ["a.txt", "b.txt", "sub/c.txt", "unique.txt"]

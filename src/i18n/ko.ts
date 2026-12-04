@@ -65,6 +65,7 @@ export const ko = {
     lastRun: (when: string, done: string) =>
       `마지막 실행: ${when} · ${done}건 정리`,
     lastRunNone: "마지막 실행: 없음",
+    lastRunUndone: { partly: "일부 되돌림", all: "되돌림" },
     reclaimed: (size: string) => `${size} 확보`,
     scanning: "살펴보는 중",
     rescanning: "다시 살펴보는 중",

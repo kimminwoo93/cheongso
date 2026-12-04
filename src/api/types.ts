@@ -29,6 +29,8 @@ export type LastRun = {
   runId: string;
   finishedMs: number;
   summary: RunSummary;
+  /** 이 디렉터리의 변경을 되돌렸는지. 요약의 건수는 되돌리기 전 그대로다. */
+  undone: "no" | "partly" | "all";
 };
 
 /** 정리 작업의 대상이 되는 파일 하나. */

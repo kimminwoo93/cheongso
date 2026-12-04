@@ -459,6 +459,8 @@ function DirectoryRow({
               )}
               {directory.lastRun.summary.reclaimedBytes > 0 &&
                 ` · ${ko.clean.reclaimed(formatBytes(directory.lastRun.summary.reclaimedBytes))}`}
+              {directory.lastRun.undone !== "no" &&
+                ` · ${ko.clean.lastRunUndone[directory.lastRun.undone]}`}
             </button>
           ))}
       </div>

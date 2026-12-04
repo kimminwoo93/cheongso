@@ -297,6 +297,7 @@ test("마지막 실행 요약을 보여주고 누르면 그 실행의 이력을 
         runId: "r1",
         finishedMs: new Date(2026, 11, 3, 18, 20).getTime(),
         summary: { done: 42, skipped: 0, failed: 0, reclaimedBytes: 1536 },
+        undone: "no",
       },
     }),
   ]);
@@ -311,6 +312,37 @@ test("마지막 실행 요약을 보여주고 누르면 그 실행의 이력을 
   );
 
   expect(onShowRun).toHaveBeenCalledWith("r1");
+});
+
+test("되돌린 실행은 마지막 실행 요약에 되돌렸다고 표시한다", async () => {
+  const lastRun = {
+    runId: "r1",
+    finishedMs: new Date(2026, 11, 3, 18, 20).getTime(),
+    summary: { done: 3, skipped: 0, failed: 0, reclaimedBytes: 0 },
+  };
+  mock.listDirectories.mockResolvedValue([
+    directory({ lastRun: { ...lastRun, undone: "all" } }),
+    directory({
+      id: "d2",
+      alias: "작업물",
+      lastRun: { ...lastRun, undone: "partly" },
+    }),
+  ]);
+
+  render(
+    <DirectoriesPage onOpen={onOpen} onClean={onClean} onShowRun={onShowRun} />,
+  );
+
+  expect(
+    await screen.findByRole("button", {
+      name: "마지막 실행: 2026-12-03 18:20 · 3건 정리 · 되돌림",
+    }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", {
+      name: "마지막 실행: 2026-12-03 18:20 · 3건 정리 · 일부 되돌림",
+    }),
+  ).toBeTruthy();
 });
 
 test("실행한 적이 없으면 없다고 표시한다", async () => {
