@@ -24,6 +24,7 @@ use cheongso_core::{CoreError, HashCache, Library, preset};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
 struct AppState {
@@ -388,9 +389,97 @@ async fn plan_execute(
             .remove(&plan_id)
             .ok_or(CoreError::PlanNotFound)?;
         let _awake = KeepAwake::start();
-        execute::run(&plan, &history, &SystemTrash, &job)
+        let outcome = execute::run(&plan, &history, &SystemTrash, &job);
+        let (title, body) = match &outcome {
+            Ok(report) => finish_notice(report),
+            // 도중에 멈춘 실행도 알린다. 기다리던 사용자가 돌아와서 확인해야 한다.
+            Err(_) => ("정리를 마치지 못했습니다", "앱에서 확인하세요.".to_string()),
+        };
+        notify_unwatched(&app, title, body);
+        outcome
     })
     .await
+}
+
+/// 창을 보고 있지 않을 때 실행이 끝났음을 OS 알림으로 알린다. (FR-0006-27)
+/// 알리지 못해도 실행 결과에는 영향이 없다.
+fn notify_unwatched(app: &AppHandle, title: &str, body: String) {
+    let window = app.get_webview_window("main");
+    let focused = window.as_ref().and_then(|w| w.is_focused().ok());
+    let minimized = window.as_ref().and_then(|w| w.is_minimized().ok());
+    let quitting = app.state::<AppState>().jobs.quitting.load(Ordering::SeqCst);
+    if should_notify(focused, minimized, quitting) {
+        let _ = app.notification().builder().title(title).body(body).show();
+    }
+}
+
+/// 창이 앞에 있는지 알 수 없으면 알린다. 앱을 끝내는 중이면 사용자가 이미 알고 있으므로 알리지 않는다.
+fn should_notify(focused: Option<bool>, minimized: Option<bool>, quitting: bool) -> bool {
+    let watching = focused == Some(true) && minimized != Some(true);
+    !quitting && !watching
+}
+
+/// 알림의 제목과 본문. 결과 화면의 제목·요약 줄과 같은 문구다.
+/// (`src/i18n/ko.ts`의 `finished`, `stopped`, `resultSummary`, `reclaimed`)
+fn finish_notice(report: &RunReport) -> (&'static str, String) {
+    let title = if report.run.cancelled {
+        "정리 중단됨"
+    } else {
+        "정리 완료"
+    };
+    let (mut done, mut skipped, mut failed, mut reclaimed) = (0, 0, 0, 0);
+    for directory in &report.run.directories {
+        done += directory.summary.done;
+        skipped += directory.summary.skipped;
+        failed += directory.summary.failed;
+        reclaimed += directory.summary.reclaimed_bytes;
+    }
+    let mut body = format!(
+        "{}건 정리 · {}건 건너뜀 · {}건 실패",
+        count(done),
+        count(skipped),
+        count(failed)
+    );
+    if reclaimed > 0 {
+        body.push_str(&format!(" · {} 확보", bytes(reclaimed)));
+    }
+    if !report.skipped.is_empty() {
+        body.push_str(&format!(
+            " · 디렉터리 {}개는 처리하지 못함",
+            count(report.skipped.len() as u64)
+        ));
+    }
+    (title, body)
+}
+
+/// "12,345". UI의 `formatCount`와 같다.
+fn count(value: u64) -> String {
+    let digits = value.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// "1.5MB". UI의 `formatBytes`와 같다.
+fn bytes(value: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut size = value as f64;
+    let mut unit = 0;
+    while size >= 1024.0 && unit < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    // 딱 절반인 값은 올린다. JS의 `toFixed`와 맞춘다.
+    if unit == 0 || size >= 100.0 {
+        format!("{:.0}{}", size.round(), UNITS[unit])
+    } else {
+        format!("{:.1}{}", (size * 10.0).round() / 10.0, UNITS[unit])
+    }
 }
 
 /// 실행하는 동안 시스템이 절전으로 들어가지 않게 한다. (NFR-0006-04)
@@ -669,6 +758,7 @@ async fn preset_import(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir().map_err(|e| CoreError::Storage {
@@ -745,4 +835,119 @@ pub fn run() {
                 confirm_quit(app);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cheongso_core::execute::SkippedDirectory;
+    use cheongso_core::history::{RunDirectory, RunSummary};
+    use cheongso_core::plan::SkipDirectory;
+
+    fn report(cancelled: bool, summaries: &[RunSummary], skipped: usize) -> RunReport {
+        RunReport {
+            run: Run {
+                id: "r1".into(),
+                started_ms: 0,
+                finished_ms: Some(1),
+                cancelled,
+                directories: summaries
+                    .iter()
+                    .map(|summary| RunDirectory {
+                        directory_id: "d".into(),
+                        alias: "다운로드".into(),
+                        path: PathBuf::from("/data/dl"),
+                        summary: *summary,
+                        tasks: Vec::new(),
+                    })
+                    .collect(),
+                undoable: 0,
+                trashed: 0,
+                undone_ms: None,
+            },
+            problems: Vec::new(),
+            skipped: (0..skipped)
+                .map(|_| SkippedDirectory {
+                    directory_id: "d9".into(),
+                    alias: "외장".into(),
+                    reason: SkipDirectory::Unavailable,
+                })
+                .collect(),
+        }
+    }
+
+    fn summary(done: u64, skipped: u64, failed: u64, reclaimed_bytes: u64) -> RunSummary {
+        RunSummary {
+            done,
+            skipped,
+            failed,
+            reclaimed_bytes,
+        }
+    }
+
+    #[test]
+    fn the_notice_adds_up_every_directory() {
+        let report = report(
+            false,
+            &[
+                summary(1200, 2, 0, 1024 * 1024),
+                summary(34, 0, 1, 512 * 1024),
+            ],
+            1,
+        );
+
+        assert_eq!(
+            finish_notice(&report),
+            (
+                "정리 완료",
+                "1,234건 정리 · 2건 건너뜀 · 1건 실패 · 1.5MB 확보 · 디렉터리 1개는 처리하지 못함"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn the_notice_leaves_out_what_did_not_happen() {
+        let report = report(true, &[summary(3, 0, 0, 0)], 0);
+
+        assert_eq!(
+            finish_notice(&report),
+            (
+                "정리 중단됨",
+                "3건 정리 · 0건 건너뜀 · 0건 실패".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn numbers_read_like_the_result_screen() {
+        assert_eq!(count(0), "0");
+        assert_eq!(count(999), "999");
+        assert_eq!(count(1000), "1,000");
+        assert_eq!(count(1234567), "1,234,567");
+        assert_eq!(bytes(1023), "1023B");
+        assert_eq!(bytes(2048), "2.0KB");
+        assert_eq!(bytes(150 * 1024 * 1024), "150MB");
+        // 딱 절반인 값은 화면처럼 올린다.
+        assert_eq!(bytes(1280), "1.3KB");
+        assert_eq!(bytes(1_310_720), "1.3MB");
+        assert_eq!(bytes(102_912), "101KB");
+        assert_eq!(bytes(1024), "1.0KB");
+        assert_eq!(bytes(1_048_575), "1024KB");
+        assert_eq!(bytes(5 * 1024_u64.pow(5)), "5120TB");
+    }
+
+    #[test]
+    fn notifies_only_when_the_window_is_not_being_watched() {
+        // 앞에 있는 창
+        assert!(!should_notify(Some(true), Some(false), false));
+        // 다른 앱을 보고 있거나 최소화했다
+        assert!(should_notify(Some(false), Some(false), false));
+        assert!(should_notify(Some(true), Some(true), false));
+        // 창의 상태를 알 수 없으면 알린다
+        assert!(should_notify(None, None, false));
+        assert!(!should_notify(Some(true), None, false));
+        // 앱을 끝내는 중이면 알리지 않는다
+        assert!(!should_notify(Some(false), Some(false), true));
+    }
 }
