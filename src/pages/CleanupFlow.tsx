@@ -68,7 +68,19 @@ type Stage =
   | { name: "result"; report: RunReport; undo: UndoReport | null };
 
 /** 디렉터리 하나에서 작업별로 수행할 변경. 미리보기의 요약에 쓴다. (FR-0006-10) */
-type TaskCount = { task: Task; count: number; reclaimBytes: number };
+type TaskCount = {
+  task: Task;
+  count: number;
+  reclaimBytes: number;
+  /** 휴지통으로 보낼 파일 수. 앱에서 되돌릴 수 없는 변경이다. */
+  trashed: number;
+};
+
+/**
+ * 빠른 실행이 미리보기 없이 실행하는 변경 건수의 한도. 넘으면 미리보기에서 멈춘다.
+ * (FR-0006-14)
+ */
+const QUICK_RUN_LIMIT = 100;
 
 type Props = {
   directoryIds: string[];
@@ -270,6 +282,7 @@ function taskCounts(directory: DirectoryPlan): TaskCount[] {
         !off(task) && kind === "trash"
           ? removed.reduce((sum, file) => sum + file.size, 0)
           : 0,
+      trashed: !off(task) && kind === "trash" ? removed.length : 0,
     });
 
   if (directory.dedupe) {
@@ -307,6 +320,10 @@ function taskCounts(directory: DirectoryPlan): TaskCount[] {
         !off("classify") && directory.classify.duplicates?.kind === "trash"
           ? duplicates.reduce((sum, move) => sum + move.file.size, 0)
           : 0,
+      trashed:
+        !off("classify") && directory.classify.duplicates?.kind === "trash"
+          ? duplicates.length
+          : 0,
     });
   }
   return counts;
@@ -342,6 +359,10 @@ function planTotals(plan: Plan) {
   const cross = crossRemovals(plan);
   return {
     count: counts.reduce((sum, item) => sum + item.count, cross.length),
+    trashed: counts.reduce(
+      (sum, item) => sum + item.trashed,
+      cross.filter(({ removal }) => removal.kind === "trash").length,
+    ),
     reclaimBytes: counts.reduce(
       (sum, item) => sum + item.reclaimBytes,
       cross
@@ -465,10 +486,24 @@ export function CleanupFlow({
           onClose();
           return;
         }
-        if (quick && !readOnly && planTotals(plan).count > 0) {
-          if (plan.overlaps.length > 0) {
+        const totals = planTotals(plan);
+        if (quick && !readOnly && totals.count > 0) {
+          // 보지 않고 실행하기에는 무거운 계획은 미리보기에서 멈춘다. (FR-0006-14)
+          const reasons = [
             // 겹치는 디렉터리는 사용자가 보고 정해야 한다. (FR-0006-06)
-            setQuickNote(t.quickStopped);
+            plan.overlaps.length > 0 ? t.quickStopOverlap : null,
+            totals.trashed > 0
+              ? t.quickStopTrash(formatCount(totals.trashed))
+              : null,
+            totals.count > QUICK_RUN_LIMIT
+              ? t.quickStopMany(
+                  formatCount(totals.count),
+                  formatCount(QUICK_RUN_LIMIT),
+                )
+              : null,
+          ].filter((reason) => reason !== null);
+          if (reasons.length > 0) {
+            setQuickNote(t.quickStopped(reasons.join(" ")));
           } else {
             const running = plan.directories.filter(isRunning);
             const review = running.reduce(
@@ -519,6 +554,8 @@ export function CleanupFlow({
         name: "preview",
         plan: await api.updatePlan(plan.id, change),
       });
+      // 빠른 실행을 멈춘 까닭은 고치기 전 계획의 것이다. 고친 뒤에는 맞지 않을 수 있다.
+      setQuickNote(null);
     } catch (e) {
       setError(describeError(e));
     } finally {

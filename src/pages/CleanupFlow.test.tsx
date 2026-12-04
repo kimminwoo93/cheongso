@@ -140,6 +140,13 @@ test("스캔 결과를 미리보기로 보여주고 실행 전에는 아무것�
   expect(mock.executePlan).not.toHaveBeenCalled();
 });
 
+/** 치울 파일을 보관 폴더로 보내는 계획. 빠른 실행이 멈추지 않고 실행한다. */
+function archivingPlan(): Plan {
+  const base = plan();
+  base.directories[0].dedupe!.removal = { kind: "archive", folder: "_중복" };
+  return base;
+}
+
 const showQuick = () =>
   render(
     <CleanupFlow
@@ -151,6 +158,7 @@ const showQuick = () =>
   );
 
 test("빠른 실행은 미리보기 없이 살펴본 계획을 그대로 실행한다", async () => {
+  mock.createPlan.mockResolvedValue(archivingPlan());
   mock.executePlan.mockResolvedValue({
     run: run(),
     problems: [],
@@ -187,6 +195,7 @@ test("빠른 실행은 살펴보기가 끝날 때 누른 취소도 지킨다", a
 });
 
 test("빠른 실행을 시작하지 못하면 미리보기에서 다시 정할 수 있다", async () => {
+  mock.createPlan.mockResolvedValue(archivingPlan());
   mock.executePlan.mockRejectedValue({ code: "busy" });
 
   showQuick();
@@ -209,17 +218,76 @@ test("빠른 실행도 정리할 것이 없으면 실행하지 않는다", async
 
 test("빠른 실행은 디렉터리가 겹치면 미리보기에서 멈춘다", async () => {
   mock.createPlan.mockResolvedValue({
-    ...plan(),
+    ...archivingPlan(),
     overlaps: [{ outer: "d1", inner: "d2" }],
   });
 
   showQuick();
 
-  expect((await screen.findByRole("status")).textContent).toContain(
-    "빠른 실행을 멈췄습니다",
-  );
+  const note = (await screen.findByRole("status")).textContent;
+  expect(note).toContain("빠른 실행을 멈췄습니다");
+  expect(note).toContain("서로 겹칩니다");
+  expect(note).not.toContain("휴지통");
   expect(mock.executePlan).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: /실행/ })).toBeTruthy();
+});
+
+test("빠른 실행은 휴지통으로 보낼 파일이 있으면 미리보기에서 멈춘다", async () => {
+  // 기본 계획은 중복 2개를 휴지통으로 보낸다.
+  showQuick();
+
+  const note = (await screen.findByRole("status")).textContent;
+  expect(note).toContain("빠른 실행을 멈췄습니다");
+  expect(note).toContain("휴지통으로 보낼 파일이 2개");
+  expect(mock.executePlan).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "2건 실행" })).toBeTruthy();
+});
+
+test("빠른 실행은 끈 작업의 휴지통 항목은 세지 않는다", async () => {
+  const trashOff = plan({ excludedTasks: ["dedupe"] });
+  const versions = versionsPlan().directories[0].versions;
+  trashOff.directories[0].versions = versions;
+  mock.createPlan.mockResolvedValue(trashOff);
+  mock.executePlan.mockResolvedValue({
+    run: run(),
+    problems: [],
+    skipped: [],
+  });
+
+  showQuick();
+
+  expect(await screen.findByText("정리 완료")).toBeTruthy();
+  expect(mock.executePlan).toHaveBeenCalledTimes(1);
+});
+
+test("빠른 실행은 변경이 100건을 넘으면 미리보기에서 멈춘다", async () => {
+  const many = (count: number) => {
+    const big = archivingPlan();
+    const group = big.directories[0].dedupe!.groups[0];
+    group.files = [
+      file("a.pdf"),
+      ...Array.from({ length: count }, (_, i) => file(`a (${i + 1}).pdf`)),
+    ];
+    return big;
+  };
+  mock.executePlan.mockResolvedValue({
+    run: run(),
+    problems: [],
+    skipped: [],
+  });
+
+  // 딱 100건은 실행한다.
+  mock.createPlan.mockResolvedValue(many(100));
+  const first = showQuick();
+  expect(await screen.findByText("정리 완료")).toBeTruthy();
+  expect(mock.executePlan).toHaveBeenCalledTimes(1);
+  first.unmount();
+
+  mock.createPlan.mockResolvedValue(many(101));
+  showQuick();
+  const note = (await screen.findByRole("status")).textContent;
+  expect(note).toContain("변경이 101건으로 100건을 넘습니다");
+  expect(mock.executePlan).toHaveBeenCalledTimes(1);
 });
 
 test("빠른 실행은 확인이 필요한 항목을 남기고 그 수를 알린다", async () => {
@@ -1383,4 +1451,60 @@ test("읽을 수 없어 건너뛴 디렉터리에서는 프리셋을 바꾸지 �
   await screen.findByText("건너뜀: 디렉터리를 읽을 수 없음");
 
   expect(screen.queryByRole("combobox")).toBeNull();
+});
+
+const expectQuickStopsForTrash = async (count: number) => {
+  showQuick();
+  const note = (await screen.findByRole("status")).textContent;
+  expect(note).toContain(`휴지통으로 보낼 파일이 ${count}개`);
+  expect(mock.executePlan).not.toHaveBeenCalled();
+};
+
+test("빠른 실행은 구버전을 휴지통으로 보내는 계획에서도 멈춘다", async () => {
+  const trashing = versionsPlan();
+  trashing.directories[0].versions!.removal = { kind: "trash" };
+  mock.createPlan.mockResolvedValue(trashing);
+
+  const removed = trashing.directories[0].versions!.groups.reduce(
+    (sum, group) => sum + group.files.length - group.keep.length,
+    0,
+  );
+  await expectQuickStopsForTrash(removed);
+});
+
+test("빠른 실행은 분류하다 같은 내용을 휴지통으로 보내는 계획에서도 멈춘다", async () => {
+  mock.createPlan.mockResolvedValue(
+    classifyPlan({
+      moves: [
+        move("보고서.pdf", "문서"),
+        move("a.pdf", "문서", { conflict: "duplicate" }),
+      ],
+      duplicates: { kind: "trash" },
+    }),
+  );
+
+  await expectQuickStopsForTrash(1);
+});
+
+test("빠른 실행은 디렉터리 사이의 중복을 휴지통으로 보내는 계획에서도 멈춘다", async () => {
+  const crossing = withCross();
+  // 디렉터리 안의 중복은 없고, 휴지통을 쓰는 d1의 파일이 디렉터리 사이 중복으로 치워진다.
+  crossing.directories[0].dedupe!.groups = [];
+  crossing.cross!.groups[0].keep = ["/data/work/sub/사본.jpg"];
+  mock.createPlan.mockResolvedValue(crossing);
+
+  await expectQuickStopsForTrash(1);
+});
+
+test("빠른 실행을 멈춘 안내는 계획을 고치면 사라진다", async () => {
+  const edited = plan();
+  edited.directories[0].dedupe!.groups[0].included = false;
+  mock.updatePlan.mockResolvedValue(edited);
+  showQuick();
+  expect(await screen.findByRole("status")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("checkbox", { name: /a\.pdf 그룹/ }));
+
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  expect(mock.executePlan).not.toHaveBeenCalled();
 });

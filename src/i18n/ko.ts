@@ -35,7 +35,7 @@ export const ko = {
     quickRun: (count: string) => `빠른 실행 (${count})`,
     quickRunTitle: "미리보기 없이 바로 실행할까요?",
     quickRunBody: (count: string) =>
-      `아래 디렉터리 ${count}개를 살펴본 뒤, 무엇이 바뀔지 미리 보여주지 않고 바로 정리합니다. 프리셋대로 파일을 옮기고 이름을 바꾸며, 치울 파일은 휴지통이나 보관 폴더로 보냅니다. 옮긴 것과 이름을 바꾼 것은 앱에서 되돌릴 수 있지만, 휴지통으로 보낸 파일은 휴지통에서 직접 복원해야 합니다. "확인 필요"로 표시될 항목은 건드리지 않습니다.`,
+      `아래 디렉터리 ${count}개를 살펴본 뒤, 무엇이 바뀔지 미리 보여주지 않고 바로 정리합니다. 프리셋대로 파일을 옮기고 이름을 바꾸며, 치울 파일은 보관 폴더로 보냅니다. 이 변경들은 이력에서 되돌릴 수 있습니다. 휴지통으로 보낼 파일이 있거나 변경이 100건을 넘으면 실행하지 않고 미리보기를 보여줍니다. "확인 필요"로 표시될 항목은 건드리지 않습니다.`,
     quickRunConfirm: "바로 실행",
     cleanSelected: (count: string) => `선택 정리 (${count})`,
     select: (alias: string) => `${alias} 선택`,
@@ -69,8 +69,13 @@ export const ko = {
     reclaimed: (size: string) => `${size} 확보`,
     scanning: "살펴보는 중",
     rescanning: "다시 살펴보는 중",
-    quickStopped:
-      "함께 고른 디렉터리가 서로 겹쳐서 빠른 실행을 멈췄습니다. 아직 아무것도 바꾸지 않았습니다. 아래 내용을 확인하고 실행하세요.",
+    quickStopped: (reasons: string) =>
+      `빠른 실행을 멈췄습니다. ${reasons} 아직 아무것도 바꾸지 않았습니다. 아래 내용을 확인하고 실행하세요.`,
+    quickStopOverlap: "함께 고른 디렉터리가 서로 겹칩니다.",
+    quickStopTrash: (count: string) =>
+      `휴지통으로 보낼 파일이 ${count}개 있고, 휴지통으로 보낸 파일은 앱에서 되돌릴 수 없습니다.`,
+    quickStopMany: (count: string, limit: string) =>
+      `변경이 ${count}건으로 ${limit}건을 넘습니다.`,
     quickReviewLeft: (count: string) =>
       `확인이 필요한 ${count}건은 실행하지 않고 그대로 두었습니다. 평소처럼 정리를 열어 미리보기에서 정하세요.`,
     quickUnmoved: (count: string) =>
@@ -224,7 +229,7 @@ export const ko = {
     runTitle: "정리 실행",
     quickRun: "빠른 실행 사용",
     quickRunHint:
-      '켜면 디렉터리 목록에 "빠른 실행" 버튼이 생깁니다. 미리보기를 건너뛰고 프리셋대로 바로 정리하며, 누를 때마다 한 번 확인합니다. 무엇이 바뀔지 먼저 보려면 평소처럼 정리를 쓰세요.',
+      '켜면 디렉터리 목록에 "빠른 실행" 버튼이 생깁니다. 미리보기를 건너뛰고 프리셋대로 바로 정리하며, 누를 때마다 한 번 확인합니다. 휴지통으로 보낼 파일이 있거나 변경이 100건을 넘으면 미리보기에서 멈춥니다. 무엇이 바뀔지 먼저 보려면 평소처럼 정리를 쓰세요.',
     historyTitle: "실행 이력",
     retentionDays: "보존 기간",
     days: "일",
