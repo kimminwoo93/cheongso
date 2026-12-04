@@ -7,6 +7,7 @@ import { isApiError } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { formatBytes, formatCount, formatDateTime } from "../format";
 import { describeError, ko } from "../i18n/ko";
+import { plainText } from "../plainText";
 
 const t = ko.directories;
 
@@ -385,6 +386,7 @@ function DirectoryRow({
               }}
             >
               <input
+                {...plainText}
                 name="alias"
                 aria-label={t.aliasLabel}
                 defaultValue={directory.alias}

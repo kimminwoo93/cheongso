@@ -14,6 +14,7 @@ import type {
 } from "../api";
 import { splitList } from "../format";
 import { ko } from "../i18n/ko";
+import { plainText } from "../plainText";
 
 type Props = {
   preset: Preset;
@@ -30,6 +31,7 @@ export function PresetForm({ preset, defaults, onChange }: Props) {
       <label className="field">
         <span>{ko.presets.name}</span>
         <input
+          {...plainText}
           value={preset.name}
           onChange={(event) => set({ name: event.target.value })}
         />
@@ -37,6 +39,7 @@ export function PresetForm({ preset, defaults, onChange }: Props) {
       <label className="field">
         <span>{ko.presets.description}</span>
         <input
+          {...plainText}
           value={preset.description}
           onChange={(event) => set({ description: event.target.value })}
         />
@@ -180,6 +183,7 @@ function DedupeFields(props: {
         <label className="field">
           <span>{t.archiveFolder}</span>
           <input
+            {...plainText}
             value={value.removal.folder}
             onChange={(event) =>
               onChange({
@@ -237,9 +241,9 @@ function VersionFields(props: {
       <label className="field">
         <span>{t.custom}</span>
         <textarea
+          {...plainText}
           rows={Math.max(2, value.markers.custom.length + 1)}
           aria-describedby={`${customId}-hint`}
-          spellCheck={false}
           value={value.markers.custom.join("\n")}
           onChange={(event) =>
             onChange({
@@ -283,6 +287,7 @@ function VersionFields(props: {
         <label className="field">
           <span>{t.archiveFolder}</span>
           <input
+            {...plainText}
             value={value.archiveFolder}
             onChange={(event) =>
               onChange({ ...value, archiveFolder: event.target.value })
@@ -317,6 +322,7 @@ function ListInput(props: {
   const text = props.value.join(", ");
   return (
     <input
+      {...plainText}
       key={text}
       defaultValue={text}
       placeholder={props.placeholder}
@@ -412,6 +418,7 @@ function ClassifyFields(props: {
         {value.categories.map((category, index) => (
           <div key={index} className="category">
             <input
+              {...plainText}
               aria-label={`${t.categoryName} ${index + 1}`}
               value={category.name}
               onChange={(event) =>
@@ -478,6 +485,7 @@ function ClassifyFields(props: {
         <label className="field">
           <span>{t.unmatchedFolder}</span>
           <input
+            {...plainText}
             value={value.unmatched.folder}
             onChange={(event) =>
               onChange({
@@ -648,6 +656,7 @@ function RuleEditor(props: {
       <label className="field">
         <span>→ {t.target}</span>
         <input
+          {...plainText}
           aria-label={`규칙 ${props.position} ${t.target}`}
           value={rule.target}
           onChange={(event) =>
@@ -716,6 +725,7 @@ function ConditionFields(props: {
       return (
         <>
           <input
+            {...plainText}
             aria-label={t.kinds.name}
             aria-describedby={
               condition.match === "regex" ? `${hintId}-regex` : undefined

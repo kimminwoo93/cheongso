@@ -184,7 +184,7 @@ export function HistoryPage({ initialRunId = null }: Props) {
               </ul>
             )}
             {entries === null && <p className="muted">{ko.common.loading}</p>}
-            <ul className="problems">
+            <ul className="problems entries">
               {visible.slice(0, ENTRY_LIMIT).map((entry) => (
                 <EntryRow key={entry.seq} entry={entry} />
               ))}

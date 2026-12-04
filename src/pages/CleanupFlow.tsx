@@ -46,6 +46,7 @@ import {
   taskTitle,
   totals,
 } from "../report";
+import { plainText } from "../plainText";
 
 const t = ko.clean;
 
@@ -1238,6 +1239,7 @@ function MoveRow(props: {
           }}
         >
           <input
+            {...plainText}
             aria-label={t.changeFolderLabel(move.file.name)}
             value={folder}
             autoFocus
@@ -1415,9 +1417,9 @@ function GroupCard(props: {
                 </span>
               </label>
               <span className="name" title={row.path}>
-                {row.name}
+                <span className="source">{row.name}</span>
                 {!kept && row.target !== null && (
-                  <span className="target"> → {row.target}</span>
+                  <span className="target">→ {row.target}</span>
                 )}
               </span>
               <span className="muted">{row.detail}</span>

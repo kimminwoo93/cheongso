@@ -5,6 +5,7 @@ import * as api from "../api";
 import type { DirectoryView, Entry, Listing } from "../api";
 import { formatBytes, formatCount, formatDate } from "../format";
 import { describeError, ko } from "../i18n/ko";
+import { plainText } from "../plainText";
 
 const t = ko.browser;
 
@@ -199,6 +200,7 @@ export function DirectoryBrowserPage({ directory, onBack }: Props) {
 
       <div className="browser-tools">
         <input
+          {...plainText}
           type="search"
           placeholder={t.filter}
           aria-label={t.filter}
