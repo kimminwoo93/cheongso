@@ -174,6 +174,7 @@ type DirectoryPlan = {
   path: string;
   skipped: "noPreset" | "unavailable" | "noTasks" | null; // 건너뛴 사유
   included: boolean; // 미리보기에서 디렉터리 단위 제외
+  preset: { id: string; name: string; temporary: boolean } | null; // 계획에 쓴 프리셋. temporary면 이번 실행에만 쓴다 (FR-0006-05)
   excludedTasks: Task[]; // 이번 실행에서만 끈 작업. 프리셋은 그대로다 (FR-0006-05/11)
   dedupe: DedupePlan | null;
   versions: VersionPlan | null;

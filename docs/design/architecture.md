@@ -104,6 +104,7 @@ sequenceDiagram
 | `plan_create`                                      | 디렉터리 1개 이상을 스캔해 계획 생성                                                                 |
 | `plan_update`                                      | 미리보기 편집 반영, 필요 시 연쇄 재계산                                                              |
 | `plan_cross`                                       | 계획의 디렉터리들 사이에서 중복을 찾아 계획에 더함 (FR-0004-06)                                      |
+| `plan_preset`                                      | 미리보기의 디렉터리 하나를 이번 실행에 한해 다른 프리셋으로 다시 살펴보기 (FR-0006-05)               |
 | `plan_execute` / `plan_discard`                    | 계획 실행 / 폐기                                                                                     |
 | `report_save`                                      | UI가 만든 리포트(텍스트/CSV)를 저장 대화상자로 고른 위치에 저장 (FR-0006-25)                         |
 | `job_cancel`                                       | 진행 중인 스캔·실행·되돌리기 취소                                                                    |

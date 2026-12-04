@@ -124,6 +124,20 @@ export const findCrossDuplicates = (
     onProgress: progressChannel(onProgress),
   });
 
+/** 디렉터리 하나를 이번 실행에 한해 다른 프리셋으로 다시 살펴본다. 연결은 바뀌지 않는다. */
+export const swapPlanPreset = (
+  planId: string,
+  directoryId: string,
+  presetId: string,
+  onProgress: (progress: Progress) => void,
+) =>
+  invoke<Plan>("plan_preset", {
+    planId,
+    directoryId,
+    presetId,
+    onProgress: progressChannel(onProgress),
+  });
+
 /** 저장 위치를 묻고 리포트를 저장한다. 취소하면 false. */
 export const saveReport = (fileName: string, contents: string) =>
   invoke<boolean>("report_save", { fileName, contents });

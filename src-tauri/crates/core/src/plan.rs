@@ -89,6 +89,8 @@ pub struct DirectoryPlan {
     pub skipped: Option<SkipDirectory>,
     /// 미리보기에서 디렉터리 단위로 제외할 수 있다.
     pub included: bool,
+    /// 이 계획을 만든 프리셋. 프리셋 없이 건너뛴 디렉터리에는 없다.
+    pub preset: Option<PlanPreset>,
     /// 이번 실행에서만 끈 작업. 프리셋은 바뀌지 않는다. (FR-0006-05/11)
     pub excluded_tasks: Vec<Task>,
     pub dedupe: Option<DedupePlan>,
@@ -97,9 +99,22 @@ pub struct DirectoryPlan {
     /// 디렉터리 사이의 중복으로 이 디렉터리에서 치우기로 한 파일. 뒤 작업의 대상에서 뺀다.
     #[serde(skip)]
     cross_removed: HashSet<PathBuf>,
+    /// 하위 폴더까지 다루는가. 포함 관계 경고에 쓴다.
+    #[serde(skip)]
+    include_subdirs: bool,
     /// 앞 작업의 편집에 맞춰 뒤 작업을 다시 계산하는 데 쓰는 스캔 결과. UI로 보내지 않는다.
     #[serde(skip)]
     context: Option<Context>,
+}
+
+/// 계획에 쓴 프리셋.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanPreset {
+    pub id: String,
+    pub name: String,
+    /// 디렉터리에 연결된 프리셋이 아니라 이번 실행에만 쓰는 프리셋이다. (FR-0006-05)
+    pub temporary: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -248,15 +263,7 @@ pub fn create(targets: &[Target], cache: &HashCache, job: &Job) -> Result<Plan, 
         .par_iter()
         .map(|target| {
             job.check()?;
-            match plan_directory(target, cache, job) {
-                Err(CoreError::Cancelled) => Err(CoreError::Cancelled),
-                // 스캔하다 읽지 못하게 된 디렉터리 하나가 나머지를 막지 않게 한다. (FR-0006-22)
-                Err(_) => Ok(DirectoryPlan::skipped(
-                    &target.directory,
-                    SkipDirectory::Unavailable,
-                )),
-                planned => planned,
-            }
+            plan_or_skip(target, cache, job)
         })
         .collect::<Result<Vec<_>, _>>();
     cache.save();
@@ -264,21 +271,33 @@ pub fn create(targets: &[Target], cache: &HashCache, job: &Job) -> Result<Plan, 
     Ok(Plan {
         id: Uuid::new_v4().to_string(),
         created_ms: scan::now_ms(),
-        overlaps: overlaps(targets, &directories),
+        overlaps: overlaps(&directories),
         directories,
         cross: None,
     })
 }
 
+/// 스캔하다 읽지 못하게 된 디렉터리 하나가 나머지를 막지 않게 한다. (FR-0006-22)
+fn plan_or_skip(target: &Target, cache: &HashCache, job: &Job) -> Result<DirectoryPlan, CoreError> {
+    match plan_directory(target, cache, job) {
+        Err(CoreError::Cancelled) => Err(CoreError::Cancelled),
+        Err(_) => Ok(DirectoryPlan {
+            preset: target.preset.as_ref().map(|preset| PlanPreset {
+                id: preset.id.clone(),
+                name: preset.name.clone(),
+                temporary: false,
+            }),
+            ..DirectoryPlan::skipped(&target.directory, SkipDirectory::Unavailable)
+        }),
+        planned => planned,
+    }
+}
+
 /// 실행 대상 디렉터리들 사이의 포함 관계. 바깥쪽이 하위 폴더를 다루지 않으면 겹치지 않는다.
-fn overlaps(targets: &[Target], plans: &[DirectoryPlan]) -> Vec<Overlap> {
+fn overlaps(plans: &[DirectoryPlan]) -> Vec<Overlap> {
     let policy = Policy::for_current_os();
-    let runnable: Vec<&Directory> = targets
-        .iter()
-        .zip(plans)
-        .filter(|(_, plan)| plan.skipped.is_none())
-        .map(|(target, _)| &target.directory)
-        .collect();
+    let runnable: Vec<&DirectoryPlan> =
+        plans.iter().filter(|plan| plan.skipped.is_none()).collect();
     let mut found = Vec::new();
     for outer in runnable.iter().filter(|d| d.include_subdirs) {
         let outer_key = policy.key(&outer.path);
@@ -286,8 +305,8 @@ fn overlaps(targets: &[Target], plans: &[DirectoryPlan]) -> Vec<Overlap> {
             let inner_key = policy.key(&inner.path);
             if inner_key.len() > outer_key.len() && inner_key.starts_with(&outer_key) {
                 found.push(Overlap {
-                    outer: outer.id.clone(),
-                    inner: inner.id.clone(),
+                    outer: outer.directory_id.clone(),
+                    inner: inner.directory_id.clone(),
                 });
             }
         }
@@ -306,12 +325,24 @@ fn plan_directory(
     let Some(preset) = &target.preset else {
         return skip(plan, SkipDirectory::NoPreset);
     };
+    let used = Some(PlanPreset {
+        id: preset.id.clone(),
+        name: preset.name.clone(),
+        temporary: false,
+    });
+    let skip = |plan, reason| {
+        skip(plan, reason).map(|skipped| DirectoryPlan {
+            preset: used.clone(),
+            ..skipped
+        })
+    };
     if guard::status(&directory.path) != DirectoryStatus::Ok {
         return skip(plan, SkipDirectory::Unavailable);
     }
     if preset.dedupe.is_none() && preset.versions.is_none() && preset.classify.is_none() {
         return skip(plan, SkipDirectory::NoTasks);
     }
+    plan.preset = used.clone();
 
     // 보관 폴더에 들어 있는 파일은 다시 대상으로 삼지 않는다. (FR-0003-21)
     let mut skip_dirs = Vec::new();
@@ -372,11 +403,13 @@ impl DirectoryPlan {
             path: directory.path.clone(),
             skipped: None,
             included: true,
+            preset: None,
             excluded_tasks: Vec::new(),
             dedupe: None,
             versions: None,
             classify: None,
             cross_removed: HashSet::new(),
+            include_subdirs: directory.include_subdirs,
             context: None,
         }
     }
@@ -735,6 +768,54 @@ impl Plan {
             .as_mut()
             .and_then(|plan| plan.groups.iter_mut().find(|g| g.id == group_id))
             .ok_or(CoreError::InvalidEdit)
+    }
+
+    /// 디렉터리 하나를 다른 프리셋으로 다시 살펴본다. 저장된 연결은 바꾸지 않는다. (FR-0006-05)
+    ///
+    /// 그 디렉터리에 한 편집과 작업 끄기는 사라진다. 디렉터리 사이의 중복을 찾은 결과도
+    /// 버린다. 취소하면 계획은 그대로다.
+    pub fn swap_preset(
+        &mut self,
+        target: &Target,
+        cache: &HashCache,
+        job: &Job,
+    ) -> Result<(), CoreError> {
+        let index = self
+            .directories
+            .iter()
+            .position(|directory| directory.directory_id == target.directory.id)
+            .ok_or(CoreError::InvalidEdit)?;
+        if target.preset.is_none() {
+            return Err(CoreError::PresetNotFound);
+        }
+        let planned = plan_or_skip(target, cache, job);
+        cache.save();
+        let mut planned = planned?;
+        // 읽지 못했으면 지금의 계획을 그대로 둔다. 잠깐 끊긴 디스크 때문에 고쳐 둔 계획을
+        // 잃지 않게 한다.
+        if planned.skipped == Some(SkipDirectory::Unavailable) {
+            return Err(CoreError::DirectoryUnavailable {
+                detail: target.directory.path.display().to_string(),
+            });
+        }
+        let linked = target.directory.preset_id.as_deref();
+        if let Some(preset) = &mut planned.preset {
+            preset.temporary = linked != Some(preset.id.as_str());
+        }
+        // 사용자가 실행에서 빼 둔 디렉터리는 프리셋을 바꿔도 빠져 있다. 건너뛰어서 빠져
+        // 있던 디렉터리는 사용자가 뺀 것이 아니므로 다시 넣는다.
+        let old = &self.directories[index];
+        if old.skipped.is_none() {
+            planned.included &= old.included;
+        }
+        // 끝까지 성공했을 때만 계획을 바꾼다.
+        let mut next = self.clone();
+        next.directories[index] = planned;
+        next.overlaps = overlaps(&next.directories);
+        next.cross = None;
+        next.sync_cross()?;
+        *self = next;
+        Ok(())
     }
 
     /// 디렉터리 사이의 중복을 찾는다. 파일을 변경하지 않는다. (FR-0004-06)

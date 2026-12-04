@@ -836,3 +836,17 @@ fieldset.flow-body {
 .field-error {
   color: var(--danger);
 }
+
+.plan-preset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+
+.plan-preset label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

@@ -57,6 +57,8 @@ export type DirectoryPlan = {
   path: string;
   skipped: SkipDirectory | null;
   included: boolean;
+  /** 이 계획을 만든 프리셋. 프리셋 없이 건너뛴 디렉터리에는 없다. */
+  preset: { id: string; name: string; temporary: boolean } | null;
   /** 이번 실행에서만 끈 작업. */
   excludedTasks: Task[];
   dedupe: { removal: Removal; groups: DuplicateGroup[] } | null;

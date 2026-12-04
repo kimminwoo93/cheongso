@@ -1,7 +1,14 @@
 // 정리 흐름: 살펴보기 → 미리보기 → 실행 → 결과.
 // docs/wireframes/SCR-03-plan-preview.md, SCR-04-run-progress-report.md
 
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import * as api from "../api";
 import type {
   ClassifyMove,
@@ -12,6 +19,7 @@ import type {
   JournalEntry,
   Plan,
   PlanEdit,
+  Preset,
   Progress,
   Removal,
   RunReport,
@@ -47,7 +55,7 @@ const GROUP_PAGE = 100;
 /** 한 번에 그리는 분류 항목 수. */
 const FILE_PAGE = 300;
 
-type WorkKind = "scan" | "cross" | "run" | "undo";
+type WorkKind = "scan" | "cross" | "preset" | "run" | "undo";
 
 type Stage =
   | {
@@ -390,6 +398,8 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
   const [cancelling, setCancelling] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const started = useRef(false);
+  /** 이번 실행에 한해 골라 쓸 수 있는 프리셋. 읽지 못하면 바꿀 수 없을 뿐이다. */
+  const [presets, setPresets] = useState<Preset[]>([]);
   /** 계획 편집을 코어에 보내고 응답을 기다리는 중인가. */
   const editing = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -405,6 +415,10 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
     // 개발 모드의 이중 마운트에서 스캔을 두 번 시작하지 않는다.
     if (started.current) return;
     started.current = true;
+    api
+      .listPresets()
+      .then(setPresets)
+      .catch(() => setPresets([]));
     api
       .createPlan(directoryIds, onProgress("scan"))
       .then((plan) => setStage({ name: "preview", plan }))
@@ -447,6 +461,27 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
     try {
       const found = await api.findCrossDuplicates(plan.id, onProgress("cross"));
       setStage({ name: "preview", plan: found });
+    } catch (e) {
+      // 취소했거나 실패해도 계획은 그대로다. 미리보기로 돌아간다.
+      if (!(isApiError(e) && e.code === "cancelled"))
+        setError(describeError(e));
+      setStage({ name: "preview", plan });
+    }
+  }
+
+  /** 디렉터리 하나를 이번 실행에 한해 다른 프리셋으로 다시 살펴본다. (FR-0006-05) */
+  async function swapPreset(plan: Plan, directoryId: string, presetId: string) {
+    setError(null);
+    setCancelling(false);
+    setStage({ name: "working", kind: "preset", progress: null });
+    try {
+      const swapped = await api.swapPlanPreset(
+        plan.id,
+        directoryId,
+        presetId,
+        onProgress("preset"),
+      );
+      setStage({ name: "preview", plan: swapped });
     } catch (e) {
       // 취소했거나 실패해도 계획은 그대로다. 미리보기로 돌아간다.
       if (!(isApiError(e) && e.code === "cancelled"))
@@ -537,6 +572,10 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
           <Preview
             plan={stage.plan}
             busy={busy}
+            presets={presets}
+            onSwapPreset={(directoryId, presetId) =>
+              void swapPreset(stage.plan, directoryId, presetId)
+            }
             onEdit={(change) => void edit(stage.plan, change)}
             onClose={() => close(stage.plan)}
             onFindCross={() => void findCross(stage.plan)}
@@ -569,6 +608,7 @@ function Working(props: {
   const title = {
     scan: t.scanning,
     cross: t.crossSearching,
+    preset: t.rescanning,
     run: t.running,
     undo: t.undoing,
   }[kind];
@@ -618,6 +658,8 @@ function Preview(props: {
   plan: Plan;
   /** 편집을 반영하는 중이면 고치거나 실행할 수 없다. */
   busy: boolean;
+  presets: Preset[];
+  onSwapPreset: (directoryId: string, presetId: string) => void;
   onEdit: (edit: PlanEdit) => void;
   onClose: () => void;
   onFindCross: () => void;
@@ -672,6 +714,10 @@ function Preview(props: {
             directory={directory}
             // 디렉터리가 하나뿐이면 디렉터리 단위 제외는 닫기와 같으므로 숨긴다.
             single={single}
+            presets={props.presets}
+            onSwapPreset={(presetId) =>
+              props.onSwapPreset(directory.directoryId, presetId)
+            }
             onEdit={props.onEdit}
           />
         ))}
@@ -757,6 +803,8 @@ function DirectorySection(props: {
   directory: DirectoryPlan;
   /** 이 계획의 유일한 디렉터리인가. 그러면 요약 없이 상세를 바로 보여준다. */
   single: boolean;
+  presets: Preset[];
+  onSwapPreset: (presetId: string) => void;
   onEdit: (edit: PlanEdit) => void;
 }) {
   const { directory, onEdit } = props;
@@ -799,6 +847,14 @@ function DirectorySection(props: {
       </h2>
       {directory.skipped !== null && (
         <p className="muted">{t.skipDirectory[directory.skipped]}</p>
+      )}
+      {directory.preset !== null && directory.skipped !== "unavailable" && (
+        <PresetChoice
+          alias={directory.alias}
+          current={directory.preset}
+          presets={props.presets}
+          onSwap={props.onSwapPreset}
+        />
       )}
       {!props.single && directory.skipped === null && (
         <p className="plan-summary">
@@ -871,6 +927,57 @@ function DirectorySection(props: {
 }
 
 /** 작업 제목과, 이번 실행에서 그 작업을 켜고 끄는 체크박스. (FR-0006-05/11) */
+/**
+ * 이번 실행에 쓸 프리셋. 고른 뒤 버튼을 눌러야 다시 살펴본다. 키보드로 목록을 넘기는
+ * 것만으로 편집이 사라지지 않게 한다. (FR-0006-05)
+ */
+function PresetChoice(props: {
+  alias: string;
+  current: NonNullable<DirectoryPlan["preset"]>;
+  presets: Preset[];
+  onSwap: (presetId: string) => void;
+}) {
+  const { current } = props;
+  const [choice, setChoice] = useState(current.id);
+  const hint = useId();
+
+  return (
+    <p className="plan-preset">
+      <label>
+        {t.presetForRun}
+        <select
+          aria-label={t.presetForRunLabel(props.alias)}
+          aria-describedby={choice !== current.id ? hint : undefined}
+          value={choice}
+          disabled={props.presets.length === 0}
+          onChange={(event) => setChoice(event.target.value)}
+        >
+          {/* 목록을 읽지 못했거나 그 사이 지워진 프리셋도 이름은 보여준다. */}
+          {!props.presets.some((preset) => preset.id === current.id) && (
+            <option value={current.id}>{current.name}</option>
+          )}
+          {props.presets.map((preset) => (
+            <option key={preset.id} value={preset.id}>
+              {preset.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {current.temporary && <span className="badge">{t.presetTemporary}</span>}
+      {choice !== current.id && (
+        <>
+          <button type="button" onClick={() => props.onSwap(choice)}>
+            {t.presetSwap}
+          </button>
+          <span id={hint} className="muted">
+            {t.presetForRunHint}
+          </span>
+        </>
+      )}
+    </p>
+  );
+}
+
 function TaskHeading(props: {
   title: string;
   enabled: boolean;

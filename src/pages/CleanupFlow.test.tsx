@@ -13,6 +13,7 @@ import type {
   ClassifyPlan,
   FileEntry,
   Plan,
+  Preset,
   Run,
   RunReport,
   VersionFile,
@@ -32,6 +33,8 @@ vi.mock("../api", async (importOriginal) => ({
   historyEntries: vi.fn(),
   saveReport: vi.fn(),
   openFile: vi.fn(),
+  listPresets: vi.fn(),
+  swapPlanPreset: vi.fn(),
   revealFile: vi.fn(),
 }));
 
@@ -58,6 +61,7 @@ function plan(change: Partial<Plan["directories"][number]> = {}): Plan {
         path: "/data/dl",
         skipped: null,
         included: true,
+        preset: { id: "p1", name: "다운로드 정리", temporary: false },
         excludedTasks: [],
         dedupe: {
           removal: { kind: "trash" },
@@ -114,6 +118,7 @@ const show = () =>
 
 beforeEach(() => {
   mock.createPlan.mockResolvedValue(plan());
+  mock.listPresets.mockResolvedValue([]);
   mock.discardPlan.mockResolvedValue();
   mock.cancelJob.mockResolvedValue();
 });
@@ -1180,4 +1185,98 @@ test("실행을 시작한 뒤에 도착한 열기 오류는 진행 화면을 가
 
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByRole("button", { name: "취소" })).toBeTruthy();
+});
+
+const presetOf = (id: string, name: string): Preset => ({
+  id,
+  name,
+  description: "",
+  builtIn: false,
+  dedupe: null,
+  versions: null,
+  classify: null,
+});
+
+test("이번 실행에 쓸 프리셋을 바꾸면 그 디렉터리를 다시 살펴본다", async () => {
+  mock.listPresets.mockResolvedValue([
+    presetOf("p1", "다운로드 정리"),
+    presetOf("p2", "버전만"),
+  ]);
+  const swapped = plan({
+    preset: { id: "p2", name: "버전만", temporary: true },
+    dedupe: null,
+  });
+  mock.swapPlanPreset.mockResolvedValue(swapped);
+  show();
+
+  const select = await screen.findByRole<HTMLSelectElement>("combobox", {
+    name: "다운로드: 이번 실행에 쓸 프리셋",
+  });
+  await waitFor(() => expect(select.disabled).toBe(false));
+  expect(select.value).toBe("p1");
+  expect(screen.queryByText("이번 실행만")).toBeNull();
+
+  // 고르기만 해서는 다시 살펴보지 않는다.
+  fireEvent.change(select, { target: { value: "p2" } });
+  expect(mock.swapPlanPreset).not.toHaveBeenCalled();
+  expect(screen.getByText(/꺼 둔 작업은 사라지고/)).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole("button", { name: "이 프리셋으로 다시 살펴보기" }),
+  );
+
+  expect(mock.swapPlanPreset).toHaveBeenCalledWith(
+    "plan1",
+    "d1",
+    "p2",
+    expect.any(Function),
+  );
+  expect(await screen.findByText("이번 실행만")).toBeTruthy();
+  expect(
+    screen.getByRole<HTMLSelectElement>("combobox", {
+      name: "다운로드: 이번 실행에 쓸 프리셋",
+    }).value,
+  ).toBe("p2");
+});
+
+test("프리셋을 바꾸지 못하면 알리고 원래 미리보기로 돌아온다", async () => {
+  mock.listPresets.mockResolvedValue([
+    presetOf("p1", "다운로드 정리"),
+    presetOf("p2", "버전만"),
+  ]);
+  mock.swapPlanPreset.mockRejectedValue({ code: "presetNotFound" });
+  show();
+  const select = await screen.findByRole<HTMLSelectElement>("combobox");
+  await waitFor(() => expect(select.disabled).toBe(false));
+
+  fireEvent.change(select, { target: { value: "p2" } });
+  fireEvent.click(
+    screen.getByRole("button", { name: "이 프리셋으로 다시 살펴보기" }),
+  );
+
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "프리셋을 찾을 수 없습니다.",
+  );
+  expect(screen.getByRole<HTMLSelectElement>("combobox").value).toBe("p1");
+  expect(screen.getByRole("button", { name: "2건 실행" })).toBeTruthy();
+});
+
+test("프리셋 목록을 읽지 못하면 쓰는 프리셋만 보여주고 바꿀 수 없다", async () => {
+  mock.listPresets.mockRejectedValue({ code: "storage", detail: "presets" });
+  show();
+
+  const select = await screen.findByRole<HTMLSelectElement>("combobox");
+
+  expect(select.disabled).toBe(true);
+  expect(within(select).getByText("다운로드 정리")).toBeTruthy();
+});
+
+test("읽을 수 없어 건너뛴 디렉터리에서는 프리셋을 바꾸지 않는다", async () => {
+  mock.createPlan.mockResolvedValue(
+    plan({ skipped: "unavailable", included: false, dedupe: null }),
+  );
+  show();
+
+  await screen.findByText("건너뜀: 디렉터리를 읽을 수 없음");
+
+  expect(screen.queryByRole("combobox")).toBeNull();
 });

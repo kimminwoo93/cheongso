@@ -62,6 +62,13 @@ export const ko = {
     lastRunNone: "마지막 실행: 없음",
     reclaimed: (size: string) => `${size} 확보`,
     scanning: "살펴보는 중",
+    rescanning: "다시 살펴보는 중",
+    presetForRun: "프리셋",
+    presetForRunLabel: (alias: string) => `${alias}: 이번 실행에 쓸 프리셋`,
+    presetSwap: "이 프리셋으로 다시 살펴보기",
+    presetTemporary: "이번 실행만",
+    presetForRunHint:
+      "이 디렉터리를 다시 살펴봅니다. 여기서 고친 내용과 꺼 둔 작업은 사라지고, 디렉터리 사이의 중복은 다시 찾아야 합니다. 디렉터리에 연결된 프리셋은 그대로입니다.",
     scanFiles: (count: string) => `파일 ${count}개 확인`,
     hashing: (done: string, total: string) => `내용 비교 ${done} / ${total}`,
     cancel: "취소",

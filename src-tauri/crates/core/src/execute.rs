@@ -503,7 +503,7 @@ mod tests {
     use super::*;
     use crate::hash_cache::HashCache;
     use crate::model::Directory;
-    use crate::plan::{self, PlanEdit, Target};
+    use crate::plan::{self, PlanEdit, PlanPreset, SkipDirectory, Target};
     use crate::preset;
     use crate::settings::Retention;
     use std::fs::File;
@@ -1968,6 +1968,173 @@ mod tests {
             names.sort();
             names
         }
+    }
+
+    #[test]
+    fn swapping_a_preset_replans_only_that_directory_for_this_run() {
+        let pair = Pair::new();
+        let cache = HashCache::in_memory();
+        let job = Job::silent();
+        let mut plan = pair.plan(|_| {});
+        assert!(plan.cross.is_some());
+        let first = plan.directories[0].clone();
+        let linked = plan.directories[1].preset.clone().unwrap();
+        assert!(!linked.temporary);
+        plan.apply(PlanEdit::Directory {
+            directory_id: "d2".into(),
+            included: false,
+        })
+        .unwrap();
+
+        // 파일 최신화만 하는 프리셋으로 바꾼다.
+        let mut target = pair.targets(|_| {}).remove(1);
+        let mut other = preset::built_ins().remove(1);
+        other.dedupe = None;
+        other.classify = None;
+        target.preset = Some(other.clone());
+        plan.swap_preset(&target, &cache, &job).unwrap();
+
+        let second = &plan.directories[1];
+        assert_eq!(
+            second.preset,
+            Some(PlanPreset {
+                id: other.id.clone(),
+                name: other.name.clone(),
+                temporary: true,
+            })
+        );
+        assert!(second.dedupe.is_none());
+        assert!(second.versions.is_some());
+        // 빼 둔 디렉터리는 빠진 채로 있고, 디렉터리 사이의 중복은 다시 찾아야 한다.
+        assert!(!second.included);
+        assert!(plan.cross.is_none());
+        assert_eq!(plan.directories[0].dedupe, first.dedupe);
+        assert_eq!(plan.directories[0].preset, first.preset);
+
+        // 연결된 프리셋으로 돌아오면 임시가 아니다.
+        let back = pair.targets(|_| {}).remove(1);
+        plan.swap_preset(&back, &cache, &job).unwrap();
+        assert_eq!(plan.directories[1].preset, Some(linked));
+        assert!(plan.directories[1].dedupe.is_some());
+    }
+
+    #[test]
+    fn a_refused_or_cancelled_swap_leaves_the_plan_as_it_was() {
+        let pair = Pair::new();
+        let cache = HashCache::in_memory();
+        let mut plan = pair.plan(|_| {});
+        let before = plan.clone();
+
+        let mut stranger = pair.targets(|_| {}).remove(1);
+        stranger.directory.id = "d9".into();
+        assert_eq!(
+            plan.swap_preset(&stranger, &cache, &Job::silent()),
+            Err(CoreError::InvalidEdit)
+        );
+
+        let mut without = pair.targets(|_| {}).remove(1);
+        without.preset = None;
+        assert_eq!(
+            plan.swap_preset(&without, &cache, &Job::silent()),
+            Err(CoreError::PresetNotFound)
+        );
+
+        let cancelled = Job::new(Arc::new(AtomicBool::new(true)), Box::new(|_| {}));
+        assert_eq!(
+            plan.swap_preset(&pair.targets(|_| {}).remove(1), &cache, &cancelled),
+            Err(CoreError::Cancelled)
+        );
+
+        assert_eq!(plan, before);
+    }
+
+    #[test]
+    fn swapping_to_a_preset_without_tasks_skips_the_directory() {
+        let pair = Pair::new();
+        let mut plan = pair.plan(|_| {});
+        let mut target = pair.targets(|_| {}).remove(1);
+        let mut empty = preset::built_ins().remove(0);
+        empty.id = "empty".into();
+        empty.dedupe = None;
+        empty.versions = None;
+        empty.classify = None;
+        target.preset = Some(empty);
+
+        plan.swap_preset(&target, &HashCache::in_memory(), &Job::silent())
+            .unwrap();
+
+        let second = &plan.directories[1];
+        assert_eq!(second.skipped, Some(SkipDirectory::NoTasks));
+        assert!(!second.included);
+        assert_eq!(second.preset.as_ref().map(|p| p.temporary), Some(true));
+    }
+
+    #[test]
+    fn a_directory_skipped_for_having_no_tasks_runs_again_after_a_swap() {
+        let pair = Pair::new();
+        let cache = HashCache::in_memory();
+        let job = Job::silent();
+        let mut plan = pair.plan(|_| {});
+        let mut empty = preset::built_ins().remove(0);
+        empty.dedupe = None;
+        empty.versions = None;
+        empty.classify = None;
+        let mut target = pair.targets(|_| {}).remove(1);
+        target.preset = Some(empty);
+        plan.swap_preset(&target, &cache, &job).unwrap();
+        assert!(!plan.directories[1].included);
+
+        plan.swap_preset(&pair.targets(|_| {}).remove(1), &cache, &job)
+            .unwrap();
+
+        assert_eq!(plan.directories[1].skipped, None);
+        assert!(plan.directories[1].included);
+    }
+
+    #[test]
+    fn a_swap_that_cannot_read_the_directory_keeps_the_current_plan() {
+        let pair = Pair::new();
+        let mut plan = pair.plan(|_| {});
+        let before = plan.clone();
+        let mut target = pair.targets(|_| {}).remove(1);
+        let moved = pair.two.with_file_name("moved");
+        fs::rename(&pair.two, &moved).unwrap();
+        target.preset = Some(preset::built_ins().remove(1));
+
+        let swapped = plan.swap_preset(&target, &HashCache::in_memory(), &Job::silent());
+
+        assert!(matches!(
+            swapped,
+            Err(CoreError::DirectoryUnavailable { .. })
+        ));
+        assert_eq!(plan, before);
+    }
+
+    #[test]
+    fn a_swap_discards_cross_removals_planned_in_other_directories() {
+        let pair = Pair::new();
+        let cache = HashCache::in_memory();
+        let job = Job::silent();
+        let mut plan = pair.plan(|_| {});
+        // 디렉터리 사이의 중복으로 두 번째 디렉터리에서 치울 파일이 있다.
+        let doomed: Vec<PathBuf> = plan
+            .cross_removals()
+            .map(|(_, _, _, file)| file.entry.path.clone())
+            .collect();
+        assert!(!doomed.is_empty());
+
+        // 첫 번째 디렉터리의 프리셋을 바꾼다. 두 번째 디렉터리는 그대로인데도 치울 파일이 없어진다.
+        let mut target = pair.targets(|_| {}).remove(0);
+        let mut other = preset::built_ins().remove(1);
+        other.dedupe = None;
+        other.classify = None;
+        target.preset = Some(other);
+        plan.swap_preset(&target, &cache, &job).unwrap();
+
+        assert_eq!(plan.cross_removals().count(), 0);
+        // 찾은 결과를 버렸으므로 그 파일들은 실행해도 남는다.
+        pair.sandbox.run(&plan);
+        assert!(doomed.iter().all(|path| path.exists()));
     }
 
     #[test]

@@ -18,7 +18,7 @@ use cheongso_core::model::{
     ClassifySettings, DedupeSettings, Directory, DirectoryEdit, DirectoryStats, DirectoryView,
     Preset, VersionSettings,
 };
-use cheongso_core::plan::{self, Plan, PlanEdit};
+use cheongso_core::plan::{self, Plan, PlanEdit, Target};
 use cheongso_core::settings::{Retention, Settings};
 use cheongso_core::{CoreError, HashCache, Library, preset};
 use tauri::ipc::Channel;
@@ -364,6 +364,39 @@ async fn plan_cross(
         // 취소하거나 실패해도 미리보기는 그대로 이어 간다.
         state.plans().insert(plan_id, plan.clone());
         found.map(|()| plan)
+    })
+    .await
+}
+
+/// 미리보기의 디렉터리 하나를 다른 프리셋으로 다시 살펴본다. 디렉터리에 연결된 프리셋은
+/// 바꾸지 않는다. (FR-0006-05)
+#[tauri::command]
+async fn plan_preset(
+    app: AppHandle,
+    plan_id: String,
+    directory_id: String,
+    preset_id: String,
+    on_progress: Channel<Progress>,
+) -> CommandResult<Plan> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let (_guard, job) = state.jobs.start(on_progress)?;
+        let target = with_library(&state, |library| {
+            Ok(Target {
+                directory: library.directory(&directory_id)?.clone(),
+                preset: Some(library.preset(&preset_id)?),
+            })
+        })?;
+        let cache = HashCache::load(state.data_dir.clone()?.join("hash-cache.json"));
+        // 다시 살펴보는 동안 다른 커맨드가 막히지 않도록 계획을 꺼내서 작업한다.
+        let mut plan = state
+            .plans()
+            .remove(&plan_id)
+            .ok_or(CoreError::PlanNotFound)?;
+        let swapped = plan.swap_preset(&target, &cache, &job);
+        // 취소하거나 실패해도 미리보기는 그대로 이어 간다.
+        state.plans().insert(plan_id, plan.clone());
+        swapped.map(|()| plan)
     })
     .await
 }
@@ -814,6 +847,7 @@ pub fn run() {
             plan_create,
             plan_update,
             plan_cross,
+            plan_preset,
             plan_discard,
             plan_execute,
             report_save,
