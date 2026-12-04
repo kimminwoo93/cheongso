@@ -18,13 +18,17 @@ const canClean = (directory: DirectoryView) =>
 
 type Pending =
   | { kind: "overlap"; path: string; overlapping: string[] }
-  | { kind: "remove"; directory: DirectoryView };
+  | { kind: "remove"; directory: DirectoryView }
+  | { kind: "quick"; directoryIds: string[] };
 
 type Props = {
   /** 디렉터리의 내용 보기를 연다. (PRD-0007) */
   onOpen: (directory: DirectoryView) => void;
-  /** 이 디렉터리들의 정리를 시작한다(살펴보기 → 미리보기). (FR-0002-09/10) */
-  onClean: (directoryIds: string[]) => void;
+  /**
+   * 이 디렉터리들의 정리를 시작한다(살펴보기 → 미리보기). (FR-0002-09/10)
+   * `quick`이면 미리보기를 건너뛰고 바로 실행한다. (FR-0006-14)
+   */
+  onClean: (directoryIds: string[], quick?: boolean) => void;
   onShowRun: (runId: string) => void;
 };
 
@@ -37,6 +41,15 @@ export function DirectoriesPage({ onOpen, onClean, onShowRun }: Props) {
   const [pending, setPending] = useState<Pending | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [checked, setChecked] = useState<string[]>([]);
+  /** 설정에서 빠른 실행을 켰는가. 읽지 못하면 꺼진 것으로 본다. (FR-0006-14) */
+  const [quickRun, setQuickRun] = useState(false);
+
+  useEffect(() => {
+    api
+      .getSettings()
+      .then((settings) => setQuickRun(settings.quickRun))
+      .catch(() => setQuickRun(false));
+  }, []);
 
   const loadStats = useCallback((directory: DirectoryView) => {
     if (directory.status !== "ok") return;
@@ -150,6 +163,9 @@ export function DirectoriesPage({ onOpen, onClean, onShowRun }: Props) {
   // 선택한 뒤 프리셋을 떼거나 경로가 사라진 디렉터리는 넘기지 않는다. 순서는 리스트 순서다.
   const selected = cleanable.filter((d) => checked.includes(d.id));
 
+  // 빠른 실행은 고른 것이 있으면 그것만, 없으면 실행할 수 있는 전부를 대상으로 한다.
+  const quickTargets = selected.length > 0 ? selected : cleanable;
+
   return (
     <section className="page">
       <header className="page-header">
@@ -172,6 +188,19 @@ export function DirectoriesPage({ onOpen, onClean, onShowRun }: Props) {
         >
           {t.cleanAll}
         </button>
+        {quickRun && quickTargets.length > 0 && (
+          <button
+            type="button"
+            onClick={() =>
+              setPending({
+                kind: "quick",
+                directoryIds: quickTargets.map((d) => d.id),
+              })
+            }
+          >
+            {t.quickRun(formatCount(quickTargets.length))}
+          </button>
+        )}
       </header>
 
       {error !== null && (
@@ -232,6 +261,28 @@ export function DirectoriesPage({ onOpen, onClean, onShowRun }: Props) {
             </button>
           ))}
         </div>
+      )}
+
+      {pending?.kind === "quick" && (
+        <ConfirmDialog
+          title={t.quickRunTitle}
+          confirmLabel={t.quickRunConfirm}
+          onCancel={() => setPending(null)}
+          onConfirm={() => {
+            const { directoryIds } = pending;
+            setPending(null);
+            onClean(directoryIds, true);
+          }}
+        >
+          <p>{t.quickRunBody(formatCount(pending.directoryIds.length))}</p>
+          <ul>
+            {cleanable
+              .filter((d) => pending.directoryIds.includes(d.id))
+              .map((d) => (
+                <li key={d.id}>{d.alias}</li>
+              ))}
+          </ul>
+        </ConfirmDialog>
       )}
 
       {pending?.kind === "overlap" && (

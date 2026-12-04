@@ -23,6 +23,7 @@ const mock = vi.mocked(api);
 
 const settings = (days: number, minRuns: number) => ({
   historyRetention: { days, minRuns },
+  quickRun: false,
 });
 
 const show = () => render(<SettingsPage coreVersion="0.1.0" />);
@@ -39,6 +40,55 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+test("빠른 실행은 꺼져 있고, 켜면 다른 설정은 그대로 두고 저장한다", async () => {
+  mock.getSettings.mockResolvedValue(settings(90, 5));
+  mock.saveSettings.mockImplementation(async (value) => value);
+  show();
+  const toggle = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "빠른 실행 사용",
+  });
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  expect(toggle.checked).toBe(false);
+
+  fireEvent.click(toggle);
+
+  await waitFor(() =>
+    expect(mock.saveSettings).toHaveBeenCalledWith({
+      historyRetention: { days: 90, minRuns: 5 },
+      quickRun: true,
+    }),
+  );
+  await waitFor(() => expect(toggle.checked).toBe(true));
+});
+
+test("저장 응답이 오기 전에 다른 항목을 저장해도 앞서 고친 값이 남는다", async () => {
+  mock.getSettings.mockResolvedValue(settings(30, 100));
+  const pending: ((value: unknown) => void)[] = [];
+  mock.saveSettings.mockImplementation(
+    (value) =>
+      new Promise((resolve) => {
+        pending.push(() => resolve(value));
+      }),
+  );
+  show();
+  const toggle = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "빠른 실행 사용",
+  });
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  const days = screen.getByRole("spinbutton", { name: /보존 기간/ });
+
+  fireEvent.change(days, { target: { value: "365" } });
+  fireEvent.blur(days);
+  fireEvent.click(toggle);
+
+  expect(mock.saveSettings).toHaveBeenLastCalledWith({
+    historyRetention: { days: 365, minRuns: 100 },
+    quickRun: true,
+  });
+  pending.forEach((resolve) => resolve(undefined));
+  await waitFor(() => expect(toggle.checked).toBe(true));
 });
 
 test("저장된 보존 기간과 버전을 보여준다", async () => {

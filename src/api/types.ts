@@ -354,6 +354,8 @@ export type InvalidReason =
 export type Settings = {
   /** 기간 안의 실행과 최근 minRuns건을 모두 남긴다. */
   historyRetention: { days: number; minRuns: number };
+  /** 미리보기 없이 바로 실행하는 "빠른 실행"을 쓸 수 있는가. (FR-0006-14) */
+  quickRun: boolean;
 };
 
 /** 코어가 돌려주는 오류. src-tauri/crates/core/src/error.rs */

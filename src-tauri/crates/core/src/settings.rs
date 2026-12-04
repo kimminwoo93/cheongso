@@ -39,6 +39,8 @@ impl Default for Retention {
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub history_retention: Retention,
+    /// 미리보기 없이 바로 실행하는 "빠른 실행"을 쓸 수 있게 한다. 기본은 꺼짐. (FR-0006-14)
+    pub quick_run: bool,
 }
 
 /// 저장 형식. 항목이 빠졌거나 모르는 항목이 있으면 읽지 않는다.
@@ -48,6 +50,9 @@ pub struct Settings {
 struct SettingsFile {
     format_version: u32,
     history_retention: Retention,
+    /// 이 항목이 생기기 전에 저장한 파일에는 없다. 없으면 꺼진 것으로 읽는다.
+    #[serde(default)]
+    quick_run: bool,
 }
 
 impl Settings {
@@ -59,6 +64,7 @@ impl Settings {
         };
         let settings = Self {
             history_retention: file.history_retention,
+            quick_run: file.quick_run,
         };
         settings.validate()?;
         Ok(settings)
@@ -69,6 +75,7 @@ impl Settings {
         let file = SettingsFile {
             format_version: store::FORMAT_VERSION,
             history_retention: self.history_retention,
+            quick_run: self.quick_run,
         };
         store::write(&data_dir.join("settings.json"), &file)
     }
@@ -92,6 +99,7 @@ mod tests {
     fn retention(days: u32, min_runs: u32) -> Settings {
         Settings {
             history_retention: Retention { days, min_runs },
+            quick_run: false,
         }
     }
 
@@ -163,5 +171,27 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn quick_run_is_off_until_turned_on_and_older_files_still_load() {
+        let temp = TempDir::new().unwrap();
+        assert!(!Settings::load(temp.path()).unwrap().quick_run);
+
+        // 이 항목이 생기기 전에 저장한 파일.
+        fs::write(
+            temp.path().join("settings.json"),
+            r#"{"formatVersion":1,"historyRetention":{"days":90,"minRuns":5}}"#,
+        )
+        .unwrap();
+        let loaded = Settings::load(temp.path()).unwrap();
+        assert_eq!(loaded, retention(90, 5));
+
+        let on = Settings {
+            quick_run: true,
+            ..loaded
+        };
+        on.save(temp.path()).unwrap();
+        assert_eq!(Settings::load(temp.path()).unwrap(), on);
     }
 }

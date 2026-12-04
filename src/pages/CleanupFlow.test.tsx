@@ -140,6 +140,110 @@ test("스캔 결과를 미리보기로 보여주고 실행 전에는 아무것�
   expect(mock.executePlan).not.toHaveBeenCalled();
 });
 
+const showQuick = () =>
+  render(
+    <CleanupFlow
+      directoryIds={["d1"]}
+      quick
+      onClose={onClose}
+      onShowHistory={onShowHistory}
+    />,
+  );
+
+test("빠른 실행은 미리보기 없이 살펴본 계획을 그대로 실행한다", async () => {
+  mock.executePlan.mockResolvedValue({
+    run: run(),
+    problems: [],
+    skipped: [],
+  });
+
+  showQuick();
+
+  expect(await screen.findByText("정리 완료")).toBeTruthy();
+  expect(mock.executePlan).toHaveBeenCalledWith("plan1", expect.any(Function));
+  expect(mock.updatePlan).not.toHaveBeenCalled();
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+test("빠른 실행은 살펴보기가 끝날 때 누른 취소도 지킨다", async () => {
+  let finish: (value: Plan) => void = () => {};
+  mock.createPlan.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  mock.cancelJob.mockResolvedValue();
+  mock.discardPlan.mockResolvedValue();
+  showQuick();
+
+  fireEvent.click(await screen.findByRole("button", { name: "취소" }));
+  // 취소가 코어에 닿기 전에 살펴보기가 끝났다.
+  finish(plan());
+
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(mock.executePlan).not.toHaveBeenCalled();
+  expect(mock.discardPlan).toHaveBeenCalledWith("plan1");
+});
+
+test("빠른 실행을 시작하지 못하면 미리보기에서 다시 정할 수 있다", async () => {
+  mock.executePlan.mockRejectedValue({ code: "busy" });
+
+  showQuick();
+
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /건 실행/ })).toBeTruthy();
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+test("빠른 실행도 정리할 것이 없으면 실행하지 않는다", async () => {
+  mock.createPlan.mockResolvedValue(
+    plan({ dedupe: { removal: { kind: "trash" }, groups: [] } }),
+  );
+
+  showQuick();
+
+  expect(await screen.findByText("정리할 항목이 없습니다.")).toBeTruthy();
+  expect(mock.executePlan).not.toHaveBeenCalled();
+});
+
+test("빠른 실행은 디렉터리가 겹치면 미리보기에서 멈춘다", async () => {
+  mock.createPlan.mockResolvedValue({
+    ...plan(),
+    overlaps: [{ outer: "d1", inner: "d2" }],
+  });
+
+  showQuick();
+
+  expect((await screen.findByRole("status")).textContent).toContain(
+    "빠른 실행을 멈췄습니다",
+  );
+  expect(mock.executePlan).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: /실행/ })).toBeTruthy();
+});
+
+test("빠른 실행은 확인이 필요한 항목을 남기고 그 수를 알린다", async () => {
+  const needsReview = versionsPlan();
+  const groups = needsReview.directories[0].versions!.groups;
+  needsReview.directories[0].versions!.groups = [
+    groups[0],
+    { ...groups[0], id: "v-review", needsReview: true, included: false },
+  ];
+  mock.createPlan.mockResolvedValue(needsReview);
+  mock.executePlan.mockResolvedValue({
+    run: run(),
+    problems: [],
+    skipped: [],
+  });
+
+  showQuick();
+
+  expect((await screen.findByRole("status")).textContent).toContain(
+    "확인이 필요한 1건",
+  );
+  expect(mock.executePlan).toHaveBeenCalledTimes(1);
+});
+
 test("남길 파일이 하나뿐이면 그 파일은 해제할 수 없다", async () => {
   show();
 

@@ -32,6 +32,11 @@ export const ko = {
     title: "디렉터리",
     add: "디렉터리 추가",
     cleanAll: "전체 정리",
+    quickRun: (count: string) => `빠른 실행 (${count})`,
+    quickRunTitle: "미리보기 없이 바로 실행할까요?",
+    quickRunBody: (count: string) =>
+      `아래 디렉터리 ${count}개를 살펴본 뒤, 무엇이 바뀔지 미리 보여주지 않고 바로 정리합니다. 프리셋대로 파일을 옮기고 이름을 바꾸며, 치울 파일은 휴지통이나 보관 폴더로 보냅니다. 옮긴 것과 이름을 바꾼 것은 앱에서 되돌릴 수 있지만, 휴지통으로 보낸 파일은 휴지통에서 직접 복원해야 합니다. "확인 필요"로 표시될 항목은 건드리지 않습니다.`,
+    quickRunConfirm: "바로 실행",
     cleanSelected: (count: string) => `선택 정리 (${count})`,
     select: (alias: string) => `${alias} 선택`,
     empty: "정리할 디렉터리를 추가하세요.",
@@ -63,6 +68,12 @@ export const ko = {
     reclaimed: (size: string) => `${size} 확보`,
     scanning: "살펴보는 중",
     rescanning: "다시 살펴보는 중",
+    quickStopped:
+      "함께 고른 디렉터리가 서로 겹쳐서 빠른 실행을 멈췄습니다. 아직 아무것도 바꾸지 않았습니다. 아래 내용을 확인하고 실행하세요.",
+    quickReviewLeft: (count: string) =>
+      `확인이 필요한 ${count}건은 실행하지 않고 그대로 두었습니다. 평소처럼 정리를 열어 미리보기에서 정하세요.`,
+    quickUnmoved: (count: string) =>
+      `대상 폴더에 같은 이름이 있거나 폴더를 만들 수 없어서 ${count}건은 옮기지 않았습니다.`,
     readOnlyHint:
       "저장하지 않은 프리셋으로 살펴본 결과입니다. 여기서는 고치거나 실행할 수 없고, 파일은 그대로입니다.",
     presetForRun: "프리셋",
@@ -209,6 +220,10 @@ export const ko = {
   },
   settings: {
     title: "설정",
+    runTitle: "정리 실행",
+    quickRun: "빠른 실행 사용",
+    quickRunHint:
+      '켜면 디렉터리 목록에 "빠른 실행" 버튼이 생깁니다. 미리보기를 건너뛰고 프리셋대로 바로 정리하며, 누를 때마다 한 번 확인합니다. 무엇이 바뀔지 먼저 보려면 평소처럼 정리를 쓰세요.',
     historyTitle: "실행 이력",
     retentionDays: "보존 기간",
     days: "일",

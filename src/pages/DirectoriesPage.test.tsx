@@ -14,6 +14,7 @@ import { DirectoriesPage } from "./DirectoriesPage";
 vi.mock("../api", async (importOriginal) => ({
   isApiError: (await importOriginal<typeof api>()).isApiError,
   listDirectories: vi.fn(),
+  getSettings: vi.fn(),
   suggestDirectories: vi.fn(),
   listPresets: vi.fn(),
   pickDirectory: vi.fn(),
@@ -33,6 +34,10 @@ let dropPaths: (paths: string[]) => void;
 
 beforeEach(() => {
   mock.listDirectories.mockResolvedValue([]);
+  mock.getSettings.mockResolvedValue({
+    historyRetention: { days: 30, minRuns: 100 },
+    quickRun: false,
+  });
   mock.suggestDirectories.mockResolvedValue([]);
   mock.listPresets.mockResolvedValue([builtInPreset]);
   mock.directoryStats.mockResolvedValue({ files: 1284, bytes: 1536 });
@@ -376,4 +381,38 @@ test("여러 디렉터리를 골라 한 번에 정리한다", async () => {
 
   fireEvent.click(check("다운로드"));
   expect(screen.getByRole("button", { name: "선택 정리 (1)" })).toBeTruthy();
+});
+
+test("빠른 실행은 설정에서 켰을 때만 보이고 확인을 받은 뒤 시작한다", async () => {
+  mock.listDirectories.mockResolvedValue([
+    directory({ presetId: "builtin:downloads" }),
+  ]);
+  const first = render(
+    <DirectoriesPage onOpen={onOpen} onClean={onClean} onShowRun={onShowRun} />,
+  );
+  await screen.findByRole("button", { name: "전체 정리" });
+  await waitFor(() => expect(mock.getSettings).toHaveBeenCalled());
+  expect(screen.queryByRole("button", { name: /빠른 실행/ })).toBeNull();
+  first.unmount();
+
+  mock.getSettings.mockResolvedValue({
+    historyRetention: { days: 30, minRuns: 100 },
+    quickRun: true,
+  });
+  render(
+    <DirectoriesPage onOpen={onOpen} onClean={onClean} onShowRun={onShowRun} />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "빠른 실행 (1)" }));
+
+  // 누르는 것만으로는 시작하지 않는다.
+  expect(onClean).not.toHaveBeenCalled();
+  const dialog = screen.getByRole("dialog", {
+    name: "미리보기 없이 바로 실행할까요?",
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
+  expect(onClean).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "빠른 실행 (1)" }));
+  fireEvent.click(screen.getByRole("button", { name: "바로 실행" }));
+  expect(onClean).toHaveBeenCalledWith(["d1"], true);
 });

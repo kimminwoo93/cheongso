@@ -39,11 +39,17 @@ export function SettingsPage({ coreVersion }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  /**
+   * 마지막으로 저장하라고 보낸 설정. 응답이 오기 전에 다른 항목을 저장해도 앞서 보낸
+   * 값을 되돌리지 않도록, 저장할 때는 화면의 `saved`가 아니라 이것에 바꿀 항목만 얹는다.
+   */
+  const latest = useRef<Settings | null>(null);
 
   useEffect(() => {
     api
       .getSettings()
       .then((settings) => {
+        latest.current = settings;
         setSaved(settings);
         setDays(String(settings.historyRetention.days));
         setMinRuns(String(settings.historyRetention.minRuns));
@@ -66,17 +72,29 @@ export function SettingsPage({ coreVersion }: Props) {
     if (saved === null || parsedDays === null || parsedMinRuns === null) return;
     const { days: oldDays, minRuns: oldMinRuns } = saved.historyRetention;
     if (parsedDays === oldDays && parsedMinRuns === oldMinRuns) return;
+    save({ historyRetention: { days: parsedDays, minRuns: parsedMinRuns } });
+  }
+
+  /** 설정의 일부를 바꿔 저장한다. */
+  function save(change: Partial<Settings>) {
+    if (latest.current === null) return;
+    const next = { ...latest.current, ...change };
+    latest.current = next;
     setError(null);
     setNotice(null);
     api
-      .saveSettings({
-        historyRetention: { days: parsedDays, minRuns: parsedMinRuns },
-      })
+      .saveSettings(next)
       .then((settings) => {
+        // 그 사이 다른 저장을 보냈으면 그 응답이 화면을 정한다.
+        if (latest.current !== next) return;
+        latest.current = settings;
         setSaved(settings);
         setNotice(t.saved);
       })
-      .catch((e: unknown) => setError(describeError(e)));
+      .catch((e: unknown) => {
+        if (latest.current === next) latest.current = saved;
+        setError(describeError(e));
+      });
   }
 
   // 입력란을 떠나지 않고 다른 화면으로 가도 고친 값을 저장한다.
@@ -101,6 +119,12 @@ export function SettingsPage({ coreVersion }: Props) {
       if (event.key === "Enter") commit();
     },
   });
+
+  /** 빠른 실행을 켜거나 끈다. 바로 저장한다. */
+  function setQuickRun(quickRun: boolean) {
+    // 입력 중인 보존 기간은 건드리지 않는다. 이 항목만 바꾼다.
+    save({ quickRun });
+  }
 
   /** 버튼 하나의 동작을 하고 결과를 알린다. */
   function act<T>(action: Promise<T>, done: (result: T) => string | null) {
@@ -131,6 +155,23 @@ export function SettingsPage({ coreVersion }: Props) {
           {notice}
         </p>
       )}
+
+      <section aria-label={t.runTitle}>
+        <h2>{t.runTitle}</h2>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={saved?.quickRun ?? false}
+            disabled={saved === null}
+            aria-describedby="quick-run-help"
+            onChange={(event) => setQuickRun(event.target.checked)}
+          />
+          {t.quickRun}
+        </label>
+        <p id="quick-run-help" className="muted">
+          {t.quickRunHint}
+        </p>
+      </section>
 
       <section aria-label={t.historyTitle}>
         <h2>{t.historyTitle}</h2>

@@ -20,7 +20,10 @@ function App() {
   const [leavingTo, setLeavingTo] = useState<Page | null>(null);
   const [browsing, setBrowsing] = useState<DirectoryView | null>(null);
   /** 정리 흐름(살펴보기 → 미리보기 → 실행 → 결과)이 진행 중인 디렉터리. */
-  const [cleaning, setCleaning] = useState<string[] | null>(null);
+  const [cleaning, setCleaning] = useState<{
+    directoryIds: string[];
+    quick: boolean;
+  } | null>(null);
   const [historyRunId, setHistoryRunId] = useState<string | null>(null);
   const [version, setVersion] = useState<string | null>(null);
   /** 프리셋 미리보기를 보는 중이면 다른 화면으로 이동하지 않는다. */
@@ -75,7 +78,8 @@ function App() {
       <main>
         {cleaning !== null && (
           <CleanupFlow
-            directoryIds={cleaning}
+            directoryIds={cleaning.directoryIds}
+            quick={cleaning.quick}
             onClose={() => setCleaning(null)}
             onShowHistory={showRun}
           />
@@ -83,7 +87,9 @@ function App() {
         {cleaning === null && page === "directories" && browsing === null && (
           <DirectoriesPage
             onOpen={setBrowsing}
-            onClean={setCleaning}
+            onClean={(directoryIds, quick = false) =>
+              setCleaning({ directoryIds, quick })
+            }
             onShowRun={showRun}
           />
         )}

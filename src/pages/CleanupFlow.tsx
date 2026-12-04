@@ -76,6 +76,11 @@ type Props = {
    * (FR-0002-27) 이때 `directoryIds`는 쓰지 않는다.
    */
   preview?: { directoryId: string; preset: Preset };
+  /**
+   * 살펴본 뒤 미리보기를 건너뛰고 바로 실행한다. (FR-0006-14) 사용자가 손대지 않은 계획
+   * 그대로 실행하므로 "확인 필요" 항목은 빠진다. 디렉터리가 서로 겹치면 미리보기에서 멈춘다.
+   */
+  quick?: boolean;
   /** 살펴보기를 시작하지 못했을 때 알린다. 주면 흐름은 오류를 직접 보여주지 않는다. */
   onFailed?: (message: string) => void;
   /** 흐름을 끝내고 디렉터리 리스트로 돌아간다. */
@@ -401,6 +406,7 @@ const FileError = createContext<(message: string | null) => void>(() => {});
 export function CleanupFlow({
   directoryIds,
   preview,
+  quick = false,
   onFailed,
   onClose,
   onShowHistory,
@@ -414,7 +420,11 @@ export function CleanupFlow({
   const [error, setError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  /** 빠른 실행에 대해 알릴 것: 미리보기에서 멈춘 이유나, 실행하지 않고 남긴 항목. */
+  const [quickNote, setQuickNote] = useState<string | null>(null);
   const started = useRef(false);
+  /** 사용자가 취소를 눌렀는가. 빠른 실행이 취소 뒤에 실행으로 넘어가지 않게 한다. */
+  const cancelRequested = useRef(false);
   /** 이번 실행에 한해 골라 쓸 수 있는 프리셋. 읽지 못하면 바꿀 수 없을 뿐이다. */
   const [presets, setPresets] = useState<Preset[]>([]);
   /** 계획 편집을 코어에 보내고 응답을 기다리는 중인가. */
@@ -446,7 +456,42 @@ export function CleanupFlow({
             onProgress("scan"),
           );
     scan
-      .then((plan) => setStage({ name: "preview", plan }))
+      .then((plan) => {
+        // 살펴보기가 끝나는 순간에 누른 취소는 코어에 닿지 않는다. 미리보기가 있으면
+        // 거기서 멈추지만 빠른 실행은 그대로 실행해 버리므로 여기서 그만둔다.
+        if (quick && !readOnly && cancelRequested.current) {
+          api.discardPlan(plan.id).catch(() => {});
+          onClose();
+          return;
+        }
+        if (quick && !readOnly && planTotals(plan).count > 0) {
+          if (plan.overlaps.length > 0) {
+            // 겹치는 디렉터리는 사용자가 보고 정해야 한다. (FR-0006-06)
+            setQuickNote(t.quickStopped);
+          } else {
+            const running = plan.directories.filter(isRunning);
+            const review = running.reduce(
+              (sum, directory) => sum + reviewCount(directory),
+              0,
+            );
+            // 미리보기라면 보였을, 옮기지 못하는 항목.
+            const unmoved = running
+              .filter(
+                (directory) => !directory.excludedTasks.includes("classify"),
+              )
+              .flatMap((directory) => directory.classify?.moves ?? [])
+              .filter((move) => move.included && isUnmovable(move)).length;
+            const notes = [
+              review > 0 ? t.quickReviewLeft(formatCount(review)) : null,
+              unmoved > 0 ? t.quickUnmoved(formatCount(unmoved)) : null,
+            ].filter((note) => note !== null);
+            setQuickNote(notes.length > 0 ? notes.join(" ") : null);
+            void execute(plan);
+            return;
+          }
+        }
+        setStage({ name: "preview", plan });
+      })
       .catch((e: unknown) => {
         if (isApiError(e) && e.code === "cancelled") onClose();
         else if (onFailed) onFailed(describeError(e));
@@ -456,6 +501,7 @@ export function CleanupFlow({
   }, []);
 
   function cancel() {
+    cancelRequested.current = true;
     setCancelling(true);
     api.cancelJob().catch((e: unknown) => setError(describeError(e)));
   }
@@ -518,6 +564,7 @@ export function CleanupFlow({
 
   async function execute(plan: Plan) {
     setError(null);
+    cancelRequested.current = false;
     setCancelling(false);
     setStage({ name: "working", kind: "run", progress: null });
     try {
@@ -525,6 +572,7 @@ export function CleanupFlow({
       setStage({ name: "result", report, undo: null });
     } catch (e) {
       // 시작하지 못했으면 미리보기로 돌아가 다시 시도하거나 닫을 수 있게 한다.
+      setQuickNote(null);
       setError(describeError(e));
       setStage({ name: "preview", plan });
     }
@@ -597,6 +645,11 @@ export function CleanupFlow({
       {stage.name === "preview" && (
         <ReadOnly.Provider value={readOnly}>
           <FileError.Provider value={setError}>
+            {quickNote !== null && (
+              <p className="banner warning" role="status">
+                {quickNote}
+              </p>
+            )}
             <Preview
               plan={stage.plan}
               busy={busy}
@@ -607,7 +660,10 @@ export function CleanupFlow({
               onEdit={(change) => void edit(stage.plan, change)}
               onClose={() => close(stage.plan)}
               onFindCross={() => void findCross(stage.plan)}
-              onExecute={() => void execute(stage.plan)}
+              onExecute={() => {
+                setQuickNote(null);
+                void execute(stage.plan);
+              }}
             />
           </FileError.Provider>
         </ReadOnly.Provider>
@@ -617,6 +673,7 @@ export function CleanupFlow({
           report={stage.report}
           undo={stage.undo}
           notice={notice}
+          quickNote={quickNote}
           onExport={(format) => void exportReport(stage.report, format)}
           onUndo={() => void undo(stage.report)}
           onShowHistory={() => onShowHistory(stage.report.run.id)}
@@ -1377,6 +1434,8 @@ function Result(props: {
   report: RunReport;
   undo: UndoReport | null;
   notice: string | null;
+  /** 빠른 실행이 실행하지 않고 남긴 항목. */
+  quickNote: string | null;
   onExport: (format: "txt" | "csv") => void;
   onUndo: () => void;
   onShowHistory: () => void;
@@ -1424,6 +1483,11 @@ function Result(props: {
           </p>
         )}
         {props.notice !== null && <p className="banner">{props.notice}</p>}
+        {props.quickNote !== null && (
+          <p className="banner warning" role="status">
+            {props.quickNote}
+          </p>
+        )}
         <ul className="run-directories">
           {run.directories.map((directory) => {
             const own = problems.filter(
