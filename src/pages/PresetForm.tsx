@@ -1,5 +1,6 @@
 // 프리셋 편집 폼. docs/wireframes/SCR-02-presets.md
 
+import { useId } from "react";
 import type { ReactNode } from "react";
 import type {
   Category,
@@ -502,6 +503,29 @@ function ClassifyFields(props: {
   );
 }
 
+/**
+ * 이름 조건의 일치 방식을 바꾼다. 정규식으로 바꿀 때는 쓰던 글자가 같은 뜻으로 남도록 옮긴다.
+ * 그대로 두면 `(1)` 같은 글자가 정규식 문법으로 읽혀 훨씬 많은 파일과 맞게 된다.
+ */
+function withNameMatch(
+  condition: Extract<Condition, { kind: "name" }>,
+  match: Extract<Condition, { kind: "name" }>["match"],
+): Condition {
+  if (match !== "regex" || condition.match === "regex") {
+    return { ...condition, match };
+  }
+  const literal = condition.text.trim().replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+  const text =
+    literal === ""
+      ? ""
+      : condition.match === "startsWith"
+        ? `^${literal}`
+        : condition.match === "endsWith"
+          ? `${literal}$`
+          : literal;
+  return { ...condition, match, text };
+}
+
 function defaultCondition(
   kind: Condition["kind"],
   categories: Category[],
@@ -629,6 +653,7 @@ function ConditionFields(props: {
 }) {
   const { condition, onChange } = props;
   const t = ko.classify;
+  const hintId = useId();
   const toKb = (bytes: number | null) =>
     bytes === null ? "" : String(Math.round(bytes / KB));
   const fromKb = (text: string) =>
@@ -665,6 +690,10 @@ function ConditionFields(props: {
         <>
           <input
             aria-label={t.kinds.name}
+            aria-describedby={
+              condition.match === "regex" ? `${hintId}-regex` : undefined
+            }
+            maxLength={condition.match === "regex" ? 200 : undefined}
             value={condition.text}
             onChange={(event) =>
               onChange({ ...condition, text: event.target.value })
@@ -674,10 +703,12 @@ function ConditionFields(props: {
             aria-label="이름 일치 방식"
             value={condition.match}
             onChange={(event) =>
-              onChange({
-                ...condition,
-                match: event.target.value as typeof condition.match,
-              })
+              onChange(
+                withNameMatch(
+                  condition,
+                  event.target.value as typeof condition.match,
+                ),
+              )
             }
           >
             {Object.entries(t.nameMatch).map(([mode, label]) => (
@@ -686,6 +717,11 @@ function ConditionFields(props: {
               </option>
             ))}
           </select>
+          {condition.match === "regex" && (
+            <span id={`${hintId}-regex`} className="muted">
+              {t.regexHint}
+            </span>
+          )}
         </>
       );
     case "modifiedBefore":

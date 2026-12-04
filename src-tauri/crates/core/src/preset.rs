@@ -1,6 +1,7 @@
 //! 프리셋의 기본값, 정리(normalize), 검증. (PRD-0002 4.2)
 
 use serde::Serialize;
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::error::CoreError;
@@ -28,6 +29,8 @@ pub enum InvalidReason {
     DuplicateName,
     NoConditions,
     InvalidRange,
+    /// 정규식으로 읽을 수 없거나 너무 길다.
+    InvalidPattern,
 }
 
 pub fn is_built_in(id: &str) -> bool {
@@ -165,6 +168,11 @@ pub fn normalize(preset: &mut Preset) {
             for condition in &mut rule.conditions {
                 match condition {
                     Condition::Extension { any_of } => *any_of = clean_extensions(any_of),
+                    // 정규식은 앞뒤 공백도 뜻이 있으므로 다듬지 않는다.
+                    Condition::Name {
+                        mode: NameMatch::Regex,
+                        ..
+                    } => {}
                     Condition::Name { text, .. } => *text = text.trim().to_string(),
                     Condition::Category { name } => *name = name.trim().to_string(),
                     Condition::ModifiedBefore { .. } | Condition::Size { .. } => {}
@@ -172,6 +180,28 @@ pub fn normalize(preset: &mut Preset) {
             }
         }
     }
+}
+
+/// 이름 조건의 정규식이 이보다 길면 받지 않는다.
+const MAX_PATTERN_CHARS: usize = 200;
+
+/// 이름 조건의 정규식을 읽는다. 읽을 수 없거나 너무 길거나 복잡하면 `None`.
+///
+/// 대소문자를 가리지 않고 이름의 일부에만 맞아도 된다. 전체에 맞추려면 `^`과 `$`를 쓴다.
+/// 이 정규식 엔진은 역참조와 전후방 탐색이 없어서 입력 길이에 비례하는 시간 안에 끝난다.
+/// 파일 이름은 합친 형태(NFC)로 읽으므로 패턴도 그렇게 바꿔서 읽는다.
+pub fn name_pattern(text: &str) -> Option<regex::Regex> {
+    let text: String = text.nfc().collect();
+    if text.chars().count() > MAX_PATTERN_CHARS {
+        return None;
+    }
+    // 크기 한도는 크레이트의 기본값과 같다. `\w{30}` 같은 평범한 패턴도 유니코드 표 때문에
+    // 몇 MB가 된다. 길이를 200자로 묶어 두었으므로 읽는 시간이 끝없이 늘지는 않는다.
+    regex::RegexBuilder::new(&text)
+        .case_insensitive(true)
+        .size_limit(10 << 20)
+        .build()
+        .ok()
 }
 
 /// 프리셋이 저장 가능한지 검사한다. 처음 발견한 문제를 돌려준다.
@@ -227,8 +257,15 @@ fn validate_classify(classify: &ClassifySettings) -> Result<(), CoreError> {
                 Condition::Extension { any_of } if any_of.is_empty() => {
                     return invalid(&field, InvalidReason::Empty);
                 }
-                Condition::Name { text, .. } if text.is_empty() => {
+                // 공백뿐인 정규식도 다른 방식과 같이 빈 것으로 본다.
+                Condition::Name { text, .. } if text.trim().is_empty() => {
                     return invalid(&field, InvalidReason::Empty);
+                }
+                Condition::Name {
+                    mode: NameMatch::Regex,
+                    text,
+                } if name_pattern(text).is_none() => {
+                    return invalid(&field, InvalidReason::InvalidPattern);
                 }
                 Condition::Size {
                     min_bytes,
@@ -515,6 +552,51 @@ mod tests {
                 "classify.rules[0].conditions".into(),
                 InvalidReason::InvalidRange
             ))
+        );
+
+        let regex = |text: &str| Condition::Name {
+            mode: NameMatch::Regex,
+            text: text.into(),
+        };
+        for broken in ["a(", r"(\w)\1", "(?<=a)b"] {
+            assert_eq!(
+                invalid_reason(&with_rule(vec![regex(broken)], "x")),
+                Some((
+                    "classify.rules[0].conditions".into(),
+                    InvalidReason::InvalidPattern
+                )),
+                "{broken}"
+            );
+        }
+        assert_eq!(
+            invalid_reason(&with_rule(vec![regex(&"a".repeat(201))], "x")),
+            Some((
+                "classify.rules[0].conditions".into(),
+                InvalidReason::InvalidPattern
+            ))
+        );
+        // 평범한 패턴은 유니코드 표 때문에 커도 받는다.
+        for fine in [r"^\w{24}$", r"^\w{1,30}_final$", r"\p{L}{30}"] {
+            assert_eq!(
+                invalid_reason(&with_rule(vec![regex(fine)], "x")),
+                None,
+                "{fine}"
+            );
+        }
+        assert_eq!(
+            invalid_reason(&with_rule(vec![regex("   ")], "x")),
+            Some(("classify.rules[0].conditions".into(), InvalidReason::Empty))
+        );
+        // 자모로 풀어 쓴 패턴도 합친 이름과 맞는다.
+        let decomposed: String = "^영수증".nfd().collect();
+        assert!(name_pattern(&decomposed).unwrap().is_match("영수증-3"));
+        // 정규식은 앞뒤 공백도 뜻이 있으므로 다듬지 않는다.
+        let mut spaced = with_rule(vec![regex(r"^\d+ $")], "x");
+        normalize(&mut spaced);
+        assert_eq!(invalid_reason(&spaced), None);
+        assert_eq!(
+            spaced.classify.unwrap().rules[0].conditions[0],
+            regex(r"^\d+ $")
         );
 
         let mut versions = built_ins().remove(1);

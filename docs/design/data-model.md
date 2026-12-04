@@ -115,12 +115,14 @@ type Condition =
   | { kind: "extension"; anyOf: string[] }
   | {
       kind: "name";
-      match: "contains" | "startsWith" | "endsWith";
+      match: "contains" | "startsWith" | "endsWith" | "regex";
       text: string;
     }
   | { kind: "modifiedBefore"; days: number }
   | { kind: "size"; minBytes: number | null; maxBytes: number | null };
 ```
+
+`match: "regex"`의 `text`는 정규식이다(FR-0005-04). 확장자를 뺀 이름에 대소문자 구분 없이 맞추고, 200자까지이며, 저장할 때 읽을 수 있는지 검사한다. 스캔할 때도 프리셋을 다시 검사해서, 읽을 수 없는 정규식이 든 프리셋을 쓰는 디렉터리는 건너뛴다(`skipped: "invalidPreset"`). 이렇게 값의 종류만 늘어날 때는 `formatVersion`을 올리지 않는다. 대신 이전 버전의 앱은 새 값이 든 파일을 읽지 못한다.
 
 `target`은 대상 디렉터리를 벗어날 수 없다. `.`, `..`, 절대 경로, OS가 허용하지 않는 폴더 이름은 저장 시 거부한다(FR-0005-10, NFR-0005-03). 보관 폴더와 "맞는 규칙 없음" 폴더도 같은 검사를 받는다.
 

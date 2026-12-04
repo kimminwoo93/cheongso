@@ -173,6 +173,8 @@ pub enum NameMatch {
     Contains,
     StartsWith,
     EndsWith,
+    /// 정규식. 이름의 일부에만 맞아도 되고 대소문자를 가리지 않는다. (FR-0005-04)
+    Regex,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

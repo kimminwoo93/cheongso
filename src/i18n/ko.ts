@@ -195,6 +195,8 @@ export const ko = {
       `휴지통으로 보낸 ${count}개는 앱에서 되돌릴 수 없습니다. 휴지통에서 직접 복원하세요.`,
     skipDirectory: {
       noPreset: "건너뜀: 프리셋 없음",
+      invalidPreset:
+        "건너뜀: 프리셋 설정에 잘못된 값이 있음. 프리셋을 열어 다시 저장하세요.",
       unavailable: "건너뜀: 디렉터리를 읽을 수 없음",
       noTasks: "건너뜀: 이 프리셋에서 지금 실행할 수 있는 작업이 없음",
     } satisfies Record<SkipDirectory, string>,
@@ -374,7 +376,10 @@ export const ko = {
       contains: "포함",
       startsWith: "시작",
       endsWith: "끝",
+      regex: "정규식",
     } satisfies Record<NameMatch, string>,
+    regexHint:
+      "확장자를 뺀 이름에 맞춥니다. 일부에만 맞아도 되고 대소문자는 가리지 않습니다. 이름 전체에 맞추려면 ^ 와 $ 를 쓰세요. 괄호나 마침표 같은 기호를 글자 그대로 찾으려면 앞에 \\ 를 붙입니다. 예: ^IMG_\\d{4}$",
     extensionsHint: "쉼표로 구분 (pdf, docx)",
     daysBefore: "일 이전에 수정",
     minKb: "최소 KB",
@@ -421,6 +426,8 @@ const invalidReason: Record<InvalidReason, string> = {
   duplicateName: "같은 이름이 이미 있습니다.",
   noConditions: "조건이 하나 이상 필요합니다.",
   invalidRange: "최소값이 최대값보다 큽니다.",
+  invalidPattern:
+    "정규식으로 읽을 수 없습니다. 문법이 틀렸거나, 200자를 넘거나, 반복 횟수가 너무 크거나, 역참조(\\1)·전후방 탐색((?=…))처럼 지원하지 않는 문법이 들어 있을 수 있습니다.",
 };
 
 /** `classify.rules[2].target` 같은 필드 경로를 사람이 읽을 위치로 바꾼다. */

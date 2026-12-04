@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 
 use chrono::{Datelike, Local, TimeZone};
+use regex::Regex;
 use serde::Serialize;
 use unicode_normalization::UnicodeNormalization;
 
@@ -139,6 +140,7 @@ pub fn plan<'a>(
         .collect();
     top_level.sort_by(|a, b| a.name.cmp(&b.name));
 
+    let patterns = compile_patterns(settings);
     for file in top_level {
         if settings.skip_recent_minutes > 0 && file.modified_ms > recent_after {
             plan.recent_count += 1;
@@ -148,7 +150,7 @@ pub fn plan<'a>(
         let matched = settings
             .rules
             .iter()
-            .find(|rule| matches(rule, file, settings, now_ms));
+            .find(|rule| matches(rule, file, settings, &patterns, now_ms));
         let template = match (matched, &settings.unmatched) {
             (Some(rule), _) => Some(rule.target.as_str()),
             (None, Unmatched::Move { folder }) => Some(folder.as_str()),
@@ -352,11 +354,36 @@ fn category_of<'a>(extension: Option<&str>, settings: &'a ClassifySettings) -> O
         .map(|category| category.name.as_str())
 }
 
+/// 이름 조건의 정규식을 한 번만 읽어 둔다. 파일마다 다시 읽으면 느리다.
+fn compile_patterns(settings: &ClassifySettings) -> HashMap<&str, Regex> {
+    let mut patterns = HashMap::new();
+    let texts = settings
+        .rules
+        .iter()
+        .flat_map(|rule| &rule.conditions)
+        .filter_map(|condition| match condition {
+            Condition::Name {
+                mode: NameMatch::Regex,
+                text,
+            } => Some(text.as_str()),
+            _ => None,
+        });
+    for text in texts {
+        if !patterns.contains_key(text)
+            && let Some(pattern) = preset::name_pattern(text)
+        {
+            patterns.insert(text, pattern);
+        }
+    }
+    patterns
+}
+
 /// 규칙의 조건을 모두 만족하는가. (FR-0005-01/02/03)
 fn matches(
     rule: &ClassifyRule,
     file: &FileEntry,
     settings: &ClassifySettings,
+    patterns: &HashMap<&str, Regex>,
     now_ms: i64,
 ) -> bool {
     let extension = extension_of(file);
@@ -365,6 +392,15 @@ fn matches(
         Condition::Category { name } => category_of(extension, settings) == Some(name.as_str()),
         Condition::Extension { any_of } => in_list(extension, any_of),
         // 이름 조건은 확장자를 뺀 이름에 건다. 확장자는 확장자 조건으로 다룬다.
+        // 읽을 수 없는 정규식은 어떤 파일과도 맞지 않는다. 저장할 때 걸러지지만, 손으로
+        // 고친 프리셋 파일 때문에 파일이 엉뚱한 곳으로 가는 일은 없어야 한다.
+        Condition::Name {
+            mode: NameMatch::Regex,
+            text,
+        } => patterns
+            .get(text.as_str())
+            // 스캔이 이름을 합친 형태(NFC)로 읽어 둔다.
+            .is_some_and(|pattern| pattern.is_match(name::split(&file.name).0)),
         Condition::Name { mode, text } => {
             let stem = fold(name::split(&file.name).0);
             let text = fold(text);
@@ -372,6 +408,7 @@ fn matches(
                 NameMatch::Contains => stem.contains(&text),
                 NameMatch::StartsWith => stem.starts_with(&text),
                 NameMatch::EndsWith => stem.ends_with(&text),
+                NameMatch::Regex => unreachable!("handled above"),
             }
         }
         Condition::ModifiedBefore { days } => {
@@ -618,6 +655,73 @@ mod tests {
             result.targets(),
             [("big_final.bin".into(), "큰 파일/big_final.bin".into())]
         );
+    }
+
+    fn pattern(text: &str) -> Condition {
+        Condition::Name {
+            mode: NameMatch::Regex,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn a_name_can_be_matched_with_a_regular_expression() {
+        let temp = TempDir::new().unwrap();
+        for name in [
+            "IMG_0012.jpg",
+            "img_7.JPG",
+            "my IMG_0012 copy.jpg",
+            "스캔 2026-11.pdf",
+            "notes.txt",
+        ] {
+            write(temp.path(), name, 11, 1);
+        }
+        // 한글 이름이 자모로 풀려 저장돼 있어도 맞아야 한다.
+        let decomposed: String = "영수증-3.pdf".nfd().collect();
+        write(temp.path(), &decomposed, 11, 1);
+
+        let plan = planned(
+            temp.path(),
+            &with_rules(vec![
+                // 이름 전체에 맞춘다. 대소문자는 가리지 않고 확장자는 보지 않는다.
+                rule("r1", vec![pattern(r"^img_\d{4}$")], "카메라"),
+                // 일부에만 맞아도 된다.
+                rule("r2", vec![pattern(r"\d{4}-\d{2}")], "날짜"),
+                rule("r3", vec![pattern("^영수증")], "영수증"),
+            ]),
+        );
+
+        assert_eq!(
+            plan.target_of("IMG_0012.jpg").as_deref(),
+            Some("카메라/IMG_0012.jpg")
+        );
+        assert_eq!(plan.target_of("img_7.JPG"), None);
+        assert_eq!(plan.target_of("my IMG_0012 copy.jpg"), None);
+        assert_eq!(
+            plan.target_of("스캔 2026-11.pdf").as_deref(),
+            Some("날짜/스캔 2026-11.pdf")
+        );
+        // 스캔이 이름을 합친 형태로 읽으므로 계획에도 그 형태로 나온다.
+        assert_eq!(
+            plan.target_of("영수증-3.pdf").as_deref(),
+            Some("영수증/영수증-3.pdf")
+        );
+        assert_eq!(plan.target_of("notes.txt"), None);
+    }
+
+    #[test]
+    fn an_unreadable_pattern_matches_nothing() {
+        let temp = TempDir::new().unwrap();
+        write(temp.path(), "a(1).pdf", 11, 1);
+        let long = "a".repeat(201);
+
+        for broken in ["a(", "(?=a)", long.as_str()] {
+            let plan = planned(
+                temp.path(),
+                &with_rules(vec![rule("r1", vec![pattern(broken)], "어딘가")]),
+            );
+            assert_eq!(plan.target_of("a(1).pdf"), None, "{broken}");
+        }
     }
 
     #[test]

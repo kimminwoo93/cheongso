@@ -497,6 +497,7 @@ dependencies = [
  "blake3",
  "chrono",
  "rayon",
+ "regex",
  "same-file",
  "serde",
  "serde_json",

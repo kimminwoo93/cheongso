@@ -116,6 +116,67 @@ test("저장이 거부되면 어느 항목이 왜 잘못됐는지 알린다", as
   });
 });
 
+test("이름 조건을 정규식으로 저장하고, 고르면 쓰는 법을 알려준다", async () => {
+  await openUserPreset();
+  fireEvent.click(screen.getByRole("checkbox", { name: "③ 파일 자동 분류" }));
+  fireEvent.click(button("+ 규칙 추가"));
+  fireEvent.change(
+    screen.getByRole("combobox", { name: "규칙 1 조건 1 종류" }),
+    {
+      target: { value: "name" },
+    },
+  );
+  expect(screen.queryByText(/이름 전체에 맞추려면/)).toBeNull();
+
+  fireEvent.change(screen.getByRole("combobox", { name: "이름 일치 방식" }), {
+    target: { value: "regex" },
+  });
+  // 정규식은 앞뒤 공백도 그대로 보낸다.
+  fireEvent.change(
+    screen.getAllByRole("textbox", { name: "이름" }).slice(-1)[0],
+    {
+      target: { value: "^IMG_\\d{4} $" },
+    },
+  );
+  expect(screen.getByText(/이름 전체에 맞추려면/)).toBeTruthy();
+  fireEvent.click(button("저장"));
+
+  await waitFor(() => expect(mock.savePreset).toHaveBeenCalled());
+  expect(
+    mock.savePreset.mock.calls[0][0].classify!.rules[0].conditions,
+  ).toEqual([{ kind: "name", match: "regex", text: "^IMG_\\d{4} $" }]);
+});
+
+test("일치 방식을 정규식으로 바꾸면 쓰던 글자가 같은 뜻으로 남는다", async () => {
+  await openUserPreset();
+  fireEvent.click(screen.getByRole("checkbox", { name: "③ 파일 자동 분류" }));
+  fireEvent.click(button("+ 규칙 추가"));
+  fireEvent.change(
+    screen.getByRole("combobox", { name: "규칙 1 조건 1 종류" }),
+    { target: { value: "name" } },
+  );
+  const text = () =>
+    screen
+      .getAllByRole<HTMLInputElement>("textbox", { name: "이름" })
+      .slice(-1)[0];
+  const mode = () => screen.getByRole("combobox", { name: "이름 일치 방식" });
+
+  fireEvent.change(mode(), { target: { value: "startsWith" } });
+  fireEvent.change(text(), { target: { value: "보고서 (1).v2" } });
+  fireEvent.change(mode(), { target: { value: "regex" } });
+
+  // 괄호와 마침표가 문법으로 읽히지 않게 하고, "시작"이던 뜻을 ^ 로 옮긴다.
+  expect(text().value).toBe("^보고서 \\(1\\)\\.v2");
+  expect(text().maxLength).toBe(200);
+  expect(text().getAttribute("aria-describedby")).toBe(
+    screen.getByText(/이름 전체에 맞추려면/).id,
+  );
+
+  // 정규식에서 다른 방식으로 돌아갈 때는 건드리지 않는다.
+  fireEvent.change(mode(), { target: { value: "contains" } });
+  expect(text().value).toBe("^보고서 \\(1\\)\\.v2");
+});
+
 test("규칙의 대상 폴더에 변수를 넣고 순서를 바꾼다", async () => {
   await openUserPreset();
   fireEvent.click(screen.getByRole("checkbox", { name: "③ 파일 자동 분류" }));

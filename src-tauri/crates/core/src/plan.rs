@@ -19,6 +19,7 @@ use crate::model::{
     ClassifySettings, DedupeKeep, DedupeSettings, Directory, Preset, Removal, VersionRemoval,
     VersionSettings,
 };
+use crate::preset;
 use crate::scan::{self, FileEntry};
 use crate::tasks::classify::{self, Carried, ClassifyMove, ClassifyPlan, Comparisons, Override};
 use crate::tasks::dedupe::{self, DuplicateGroup};
@@ -176,6 +177,9 @@ impl VersionEdit {
 #[serde(rename_all = "camelCase")]
 pub enum SkipDirectory {
     NoPreset,
+    /// 프리셋의 설정이 잘못됐다. 저장할 때 걸러지므로 앱 밖에서 고친 프리셋에서만 생긴다.
+    /// 잘못된 규칙을 빼고 실행하면 파일이 엉뚱한 폴더로 갈 수 있어서 통째로 건너뛴다.
+    InvalidPreset,
     Unavailable,
     /// 프리셋에 실행할 작업이 켜져 있지 않다.
     NoTasks,
@@ -336,6 +340,9 @@ fn plan_directory(
             ..skipped
         })
     };
+    if preset::validate(preset).is_err() {
+        return skip(plan, SkipDirectory::InvalidPreset);
+    }
     if guard::status(&directory.path) != DirectoryStatus::Ok {
         return skip(plan, SkipDirectory::Unavailable);
     }
@@ -1123,6 +1130,28 @@ mod tests {
         assert_eq!(
             skipped(target(temp.path(), Some(nothing))),
             Some(SkipDirectory::NoTasks)
+        );
+
+        // 앱 밖에서 고쳐 읽을 수 없게 된 규칙을 빼고 실행하면, 그 규칙이 받던 파일이
+        // 다음 규칙이나 미분류 폴더로 간다. 그래서 디렉터리를 통째로 건너뛴다.
+        let mut broken = downloads_preset();
+        broken.classify = Some(crate::model::ClassifySettings {
+            rules: vec![crate::model::ClassifyRule {
+                id: "r1".into(),
+                conditions: vec![crate::model::Condition::Name {
+                    mode: crate::model::NameMatch::Regex,
+                    text: "a(".into(),
+                }],
+                target: "어딘가".into(),
+            }],
+            unmatched: crate::model::Unmatched::Move {
+                folder: "기타".into(),
+            },
+            ..preset::default_classify()
+        });
+        assert_eq!(
+            skipped(target(temp.path(), Some(broken))),
+            Some(SkipDirectory::InvalidPreset)
         );
     }
 

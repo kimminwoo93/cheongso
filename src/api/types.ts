@@ -49,7 +49,8 @@ export type DuplicateGroup = {
   included: boolean;
 };
 
-export type SkipDirectory = "noPreset" | "unavailable" | "noTasks";
+export type SkipDirectory =
+  "noPreset" | "invalidPreset" | "unavailable" | "noTasks";
 
 export type DirectoryPlan = {
   directoryId: string;
@@ -281,7 +282,7 @@ export type VersionSettings = {
   stripMarkerFromLatest: boolean;
 };
 
-export type NameMatch = "contains" | "startsWith" | "endsWith";
+export type NameMatch = "contains" | "startsWith" | "endsWith" | "regex";
 
 export type Condition =
   | { kind: "category"; name: string }
@@ -343,7 +344,8 @@ export type InvalidReason =
   | "unknownCategory"
   | "duplicateName"
   | "noConditions"
-  | "invalidRange";
+  | "invalidRange"
+  | "invalidPattern";
 
 /** 앱 설정. src-tauri/crates/core/src/settings.rs */
 export type Settings = {
