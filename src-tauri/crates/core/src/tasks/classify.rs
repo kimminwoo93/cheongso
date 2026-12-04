@@ -13,8 +13,9 @@ use regex::Regex;
 use serde::Serialize;
 use unicode_normalization::UnicodeNormalization;
 
+use crate::capture;
 use crate::error::CoreError;
-use crate::job::Job;
+use crate::job::{Job, Progress, Stage};
 use crate::model::{
     ClassifyRule, ClassifySettings, Condition, DateSource, NameMatch, OnConflict, Removal,
     Unmatched,
@@ -26,6 +27,8 @@ use crate::tasks::dedupe;
 
 /// 어떤 범주에도 속하지 않는 확장자의 `{범주}` 값.
 const OTHER_CATEGORY: &str = "기타";
+/// 기준 날짜로 채우는 변수.
+const DATE_VARIABLES: [&str; 3] = ["{연도}", "{월}", "{일}"];
 /// 확장자가 없는 파일의 `{확장자}` 값.
 const NO_EXTENSION: &str = "확장자 없음";
 
@@ -45,6 +48,10 @@ pub enum Conflict {
 /// 내용 비교 결과: (옮길 파일, 대상 경로) → 내용이 같으면 대상 파일.
 /// 계획을 편집할 때마다 큰 파일을 다시 읽지 않도록 계획이 들고 다닌다.
 pub type Comparisons = HashMap<(PathBuf, PathBuf), Option<FileEntry>>;
+
+/// 파일에서 읽은 촬영 날짜. 없는 것도 적어 둔다. 계획을 편집할 때마다 파일을 다시 열지
+/// 않도록 계획이 들고 다닌다. (FR-0005-12)
+pub type Captures = HashMap<PathBuf, Option<capture::Date>>;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,9 +98,16 @@ pub struct ClassifyPlan {
     on_conflict: OnConflict,
     #[serde(skip)]
     compared: Comparisons,
+    #[serde(skip)]
+    captured: Captures,
 }
 
 impl ClassifyPlan {
+    /// 지금까지 읽은 촬영 날짜를 꺼낸다. 계획을 다시 만들 때 넘겨 재사용한다.
+    pub fn take_captures(&mut self) -> Captures {
+        std::mem::take(&mut self.captured)
+    }
+
     /// 지금까지의 내용 비교 결과를 꺼낸다. 계획을 다시 만들 때 넘겨 재사용한다.
     pub fn take_comparisons(&mut self) -> Comparisons {
         std::mem::take(&mut self.compared)
@@ -112,6 +126,9 @@ pub struct Override {
 pub struct Carried {
     pub overrides: HashMap<PathBuf, Override>,
     pub compared: Comparisons,
+    pub captured: Captures,
+    /// 진행 상황에 보일 디렉터리 이름.
+    pub directory: String,
 }
 
 /// 분류 계획을 만든다. `files` 중 `root` 바로 아래의 파일만 대상이다.
@@ -133,6 +150,7 @@ pub fn plan<'a>(
         duplicates: duplicates.cloned(),
         on_conflict: settings.on_conflict,
         compared: carried.compared,
+        captured: carried.captured,
     };
     let mut top_level: Vec<&FileEntry> = files
         .into_iter()
@@ -141,7 +159,8 @@ pub fn plan<'a>(
     top_level.sort_by(|a, b| a.name.cmp(&b.name));
 
     let patterns = compile_patterns(settings);
-    for file in top_level {
+    let total = top_level.len() as u64;
+    for (index, file) in top_level.into_iter().enumerate() {
         if settings.skip_recent_minutes > 0 && file.modified_ms > recent_after {
             plan.recent_count += 1;
             continue;
@@ -159,7 +178,21 @@ pub fn plan<'a>(
         let custom = edit.and_then(|e| e.folder.clone());
         let folder = match &custom {
             Some(folder) => Some(folder.clone()),
-            None => template.and_then(|t| resolve_folder(t, file, settings)),
+            None => match template {
+                Some(template) => {
+                    // 촬영 날짜를 읽느라 오래 걸릴 수 있다. 어디까지 봤는지 알린다.
+                    job.check()?;
+                    if settings.date_source == DateSource::Captured {
+                        job.report(
+                            Progress::new(Stage::Scan, &carried.directory)
+                                .count(index as u64, total)
+                                .current(&file.name),
+                        );
+                    }
+                    resolve_folder(template, file, settings, &mut plan.captured)
+                }
+                None => None,
+            },
         };
         let Some(folder) = folder else {
             plan.unmatched_count += 1;
@@ -425,17 +458,37 @@ fn matches(
 }
 
 /// 대상 폴더의 변수를 채운다. 결과가 폴더 이름으로 쓸 수 없으면 `None`. (FR-0005-11/13)
-fn resolve_folder(template: &str, file: &FileEntry, settings: &ClassifySettings) -> Option<String> {
+fn resolve_folder(
+    template: &str,
+    file: &FileEntry,
+    settings: &ClassifySettings,
+    captured: &mut Captures,
+) -> Option<String> {
     let extension = extension_of(file);
     let date_ms = match settings.date_source {
-        DateSource::Modified => file.modified_ms,
+        DateSource::Modified | DateSource::Captured => file.modified_ms,
         DateSource::Created => file.created_ms.unwrap_or(file.modified_ms),
     };
-    let date = Local.timestamp_millis_opt(date_ms).earliest()?;
+    // 파일은 날짜 변수를 쓰는 폴더로 갈 때만 연다. (NFR-0005-02)
+    let uses_date = DATE_VARIABLES.iter().any(|name| template.contains(name));
+    let taken = if uses_date && settings.date_source == DateSource::Captured {
+        *captured
+            .entry(file.path.clone())
+            .or_insert_with(|| capture::date(&file.path))
+    } else {
+        None
+    };
+    let (year, month, day) = match taken {
+        Some(date) => date,
+        None => {
+            let date = Local.timestamp_millis_opt(date_ms).earliest()?;
+            (date.year(), date.month(), date.day())
+        }
+    };
     let folder = template
-        .replace("{연도}", &format!("{:04}", date.year()))
-        .replace("{월}", &format!("{:02}", date.month()))
-        .replace("{일}", &format!("{:02}", date.day()))
+        .replace("{연도}", &format!("{year:04}"))
+        .replace("{월}", &format!("{month:02}"))
+        .replace("{일}", &format!("{day:02}"))
         .replace("{확장자}", extension.as_deref().unwrap_or(NO_EXTENSION))
         .replace(
             "{범주}",
@@ -478,7 +531,7 @@ mod tests {
     fn carried(overrides: &HashMap<PathBuf, Override>) -> Carried {
         Carried {
             overrides: overrides.clone(),
-            compared: Comparisons::new(),
+            ..Carried::default()
         }
     }
 
@@ -762,6 +815,118 @@ mod tests {
                 .new_folders
                 .contains(&"이미지/2026/12".to_string())
         );
+    }
+
+    /// 내용을 `bytes`로 쓰고 수정 시각을 2026년 `month`월 `day`일로 맞춘다.
+    fn write_bytes(root: &Path, name: &str, bytes: &[u8], month: u32, day: u32) {
+        let path = root.join(name);
+        fs::write(&path, bytes).unwrap();
+        let modified =
+            std::time::UNIX_EPOCH + std::time::Duration::from_millis(at(month, day) as u64);
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(modified).unwrap();
+    }
+
+    #[test]
+    fn photos_and_videos_are_filed_by_the_day_they_were_taken() {
+        use crate::capture::tests::{jpeg, mp4};
+        let temp = TempDir::new().unwrap();
+        let recorded = Local
+            .with_ymd_and_hms(2022, 3, 9, 12, 0, 0)
+            .unwrap()
+            .timestamp();
+        // 모두 2026-12-03에 수정됐다. 복사하거나 내려받으면 이렇게 된다.
+        write_bytes(temp.path(), "여행.jpg", &jpeg("2021:07:04 09:30:00"), 12, 3);
+        write_bytes(temp.path(), "영상.mp4", &mp4(recorded), 12, 3);
+        // 촬영 일시가 없는 사진과 사진이 아닌 파일은 수정 시각을 쓴다.
+        write_bytes(temp.path(), "화면.png", b"not really a png", 12, 3);
+        write_bytes(temp.path(), "메모.txt", &jpeg("2021:07:04 09:30:00"), 12, 3);
+        let mut settings = with_rules(vec![rule(
+            "r1",
+            vec![Condition::Size {
+                min_bytes: Some(0),
+                max_bytes: None,
+            }],
+            "{연도}/{월}/{일}",
+        )]);
+
+        // 기준이 수정 시각이면 파일을 열지 않는다.
+        let by_modified = planned(temp.path(), &settings);
+        assert_eq!(
+            by_modified.target_of("여행.jpg").as_deref(),
+            Some("2026/12/03/여행.jpg")
+        );
+
+        settings.date_source = DateSource::Captured;
+        let mut by_capture = planned(temp.path(), &settings);
+        assert_eq!(
+            by_capture.target_of("여행.jpg").as_deref(),
+            Some("2021/07/04/여행.jpg")
+        );
+        assert_eq!(
+            by_capture.target_of("영상.mp4").as_deref(),
+            Some("2022/03/09/영상.mp4")
+        );
+        assert_eq!(
+            by_capture.target_of("화면.png").as_deref(),
+            Some("2026/12/03/화면.png")
+        );
+        assert_eq!(
+            by_capture.target_of("메모.txt").as_deref(),
+            Some("2026/12/03/메모.txt")
+        );
+
+        // 읽은 날짜는 계획이 들고 다녀서, 다시 계획할 때 파일을 열지 않는다.
+        let captured = by_capture.plan.take_captures();
+        assert_eq!(captured.len(), 4);
+        fs::remove_file(temp.path().join("여행.jpg")).unwrap();
+        let job = Job::silent();
+        let files: Vec<FileEntry> = by_capture
+            .plan
+            .moves
+            .iter()
+            .map(|m| m.file.clone())
+            .collect();
+        let again = plan(
+            &files,
+            temp.path(),
+            &settings,
+            None,
+            Carried {
+                captured,
+                ..Carried::default()
+            },
+            at(12, 31),
+            &job,
+        )
+        .unwrap();
+        assert_eq!(
+            again
+                .moves
+                .iter()
+                .find(|m| m.name == "여행.jpg")
+                .unwrap()
+                .folder,
+            "2021/07/04"
+        );
+    }
+
+    #[test]
+    fn a_folder_without_date_variables_does_not_open_the_file() {
+        use crate::capture::tests::jpeg;
+        let temp = TempDir::new().unwrap();
+        write_bytes(temp.path(), "여행.jpg", &jpeg("2021:07:04 09:30:00"), 12, 3);
+        let mut settings = with_rules(vec![rule("r1", vec![category("이미지")], "사진")]);
+        settings.categories = preset::default_categories();
+        settings.date_source = DateSource::Captured;
+
+        let mut result = planned(temp.path(), &settings);
+
+        assert_eq!(
+            result.target_of("여행.jpg").as_deref(),
+            Some("사진/여행.jpg")
+        );
+        assert!(result.plan.take_captures().is_empty());
     }
 
     #[test]

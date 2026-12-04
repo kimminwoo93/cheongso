@@ -306,7 +306,7 @@ export type ClassifySettings = {
   categories: Category[];
   unmatched: { kind: "leave" } | { kind: "move"; folder: string };
   onConflict: "rename" | "skip";
-  dateSource: "modified" | "created";
+  dateSource: "modified" | "created" | "captured";
   skipRecentMinutes: number;
 };
 

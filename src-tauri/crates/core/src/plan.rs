@@ -21,7 +21,9 @@ use crate::model::{
 };
 use crate::preset;
 use crate::scan::{self, FileEntry};
-use crate::tasks::classify::{self, Carried, ClassifyMove, ClassifyPlan, Comparisons, Override};
+use crate::tasks::classify::{
+    self, Captures, Carried, ClassifyMove, ClassifyPlan, Comparisons, Override,
+};
 use crate::tasks::dedupe::{self, DuplicateGroup};
 use crate::tasks::versions::{self, VersionGroup};
 
@@ -524,7 +526,13 @@ impl DirectoryPlan {
             .as_mut()
             .map(ClassifyPlan::take_comparisons)
             .unwrap_or_default();
-        let result = self.classify_with(&context, compared, job);
+        // 이미 읽은 촬영 날짜도 다시 읽지 않는다.
+        let captured = self
+            .classify
+            .as_mut()
+            .map(ClassifyPlan::take_captures)
+            .unwrap_or_default();
+        let result = self.classify_with(&context, compared, captured, job);
         self.context = Some(context);
         self.classify = result?;
         Ok(())
@@ -534,6 +542,7 @@ impl DirectoryPlan {
         &self,
         context: &Context,
         compared: Comparisons,
+        captured: Captures,
         job: &Job,
     ) -> Result<Option<ClassifyPlan>, CoreError> {
         let Some(settings) = &context.classify else {
@@ -573,6 +582,8 @@ impl DirectoryPlan {
             Carried {
                 overrides: context.overrides.clone(),
                 compared,
+                captured,
+                directory: self.alias.clone(),
             },
             context.now_ms,
             job,

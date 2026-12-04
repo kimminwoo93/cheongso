@@ -17,6 +17,7 @@ unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }
 same-file = "1.0.6"
 regex = "1"
+kamadak-exif = "0.6.2"
 
 [dev-dependencies]
 tempfile = "3"

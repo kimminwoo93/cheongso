@@ -401,6 +401,7 @@ export const ko = {
     dateSource: "날짜 변수 기준",
     modified: "수정 시각",
     created: "생성 시각",
+    captured: "촬영 일시 (사진·동영상, 없으면 수정 시각)",
     skipRecent: "최근 수정 파일 건너뛰기 (분, 0이면 끔)",
   },
   enabled: "켬",

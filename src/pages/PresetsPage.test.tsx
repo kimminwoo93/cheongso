@@ -198,6 +198,20 @@ test("버전 표기로 볼 정규식을 한 줄에 하나씩 적어 저장한다
   ]);
 });
 
+test("날짜 변수의 기준을 촬영 일시로 저장한다", async () => {
+  await openUserPreset();
+  fireEvent.click(screen.getByRole("checkbox", { name: "③ 파일 자동 분류" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "날짜 변수 기준" }), {
+    target: { value: "captured" },
+  });
+  fireEvent.click(button("저장"));
+
+  await waitFor(() => expect(mock.savePreset).toHaveBeenCalled());
+  expect(mock.savePreset.mock.calls[0][0].classify!.dateSource).toBe(
+    "captured",
+  );
+});
+
 test("규칙의 대상 폴더에 변수를 넣고 순서를 바꾼다", async () => {
   await openUserPreset();
   fireEvent.click(screen.getByRole("checkbox", { name: "③ 파일 자동 분류" }));

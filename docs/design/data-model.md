@@ -103,7 +103,7 @@ type ClassifySettings = {
   categories: { name: string; extensions: string[] }[]; // 표시 순서를 유지하는 목록
   unmatched: { kind: "leave" } | { kind: "move"; folder: string }; // 기본 "leave"
   onConflict: "rename" | "skip"; // 기본 "rename"
-  dateSource: "modified" | "created"; // 기본 "modified"
+  dateSource: "modified" | "created" | "captured"; // 기본 "modified". "captured"는 촬영 일시, 없으면 수정 시각 (FR-0005-12)
   skipRecentMinutes: number; // 기본 0 = 꺼짐 (FR-0005-27)
 };
 

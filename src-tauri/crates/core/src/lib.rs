@@ -4,6 +4,7 @@
 //! 이 크레이트를 호출하고, 로직은 UI 없이 `cargo test`로 검증한다. (FR-0001-02)
 
 pub mod browse;
+pub mod capture;
 pub mod error;
 pub mod execute;
 pub mod guard;

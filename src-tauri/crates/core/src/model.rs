@@ -200,6 +200,8 @@ pub enum OnConflict {
 pub enum DateSource {
     Modified,
     Created,
+    /// 사진·동영상에 적힌 촬영 일시. 없으면 수정 시각. (FR-0005-12)
+    Captured,
 }
 
 /// 디렉터리의 파일 수와 총 용량.

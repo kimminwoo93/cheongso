@@ -516,6 +516,7 @@ function ClassifyFields(props: {
         >
           <option value="modified">{t.modified}</option>
           <option value="created">{t.created}</option>
+          <option value="captured">{t.captured}</option>
         </select>
       </label>
       <NumberInput
