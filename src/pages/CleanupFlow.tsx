@@ -71,6 +71,13 @@ type TaskCount = { task: Task; count: number; reclaimBytes: number };
 
 type Props = {
   directoryIds: string[];
+  /**
+   * 저장하지 않은 프리셋으로 디렉터리 하나를 살펴보기만 한다. 고치거나 실행할 수 없다.
+   * (FR-0002-27) 이때 `directoryIds`는 쓰지 않는다.
+   */
+  preview?: { directoryId: string; preset: Preset };
+  /** 살펴보기를 시작하지 못했을 때 알린다. 주면 흐름은 오류를 직접 보여주지 않는다. */
+  onFailed?: (message: string) => void;
   /** 흐름을 끝내고 디렉터리 리스트로 돌아간다. */
   onClose: () => void;
   onShowHistory: (runId: string) => void;
@@ -385,10 +392,20 @@ const reviewCount = (directory: DirectoryPlan) =>
         (group) => group.needsReview && !group.included,
       ).length ?? 0);
 
+/** 살펴보기만 하는 미리보기인가. 그러면 고치는 입력을 모두 막는다. (FR-0002-27) */
+const ReadOnly = createContext(false);
+
 /** 파일을 열지 못했을 때 알릴 곳. */
 const FileError = createContext<(message: string | null) => void>(() => {});
 
-export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
+export function CleanupFlow({
+  directoryIds,
+  preview,
+  onFailed,
+  onClose,
+  onShowHistory,
+}: Props) {
+  const readOnly = preview !== undefined;
   const [stage, setStage] = useState<Stage>({
     name: "working",
     kind: "scan",
@@ -415,15 +432,24 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
     // 개발 모드의 이중 마운트에서 스캔을 두 번 시작하지 않는다.
     if (started.current) return;
     started.current = true;
-    api
-      .listPresets()
-      .then(setPresets)
-      .catch(() => setPresets([]));
-    api
-      .createPlan(directoryIds, onProgress("scan"))
+    if (!readOnly)
+      api
+        .listPresets()
+        .then(setPresets)
+        .catch(() => setPresets([]));
+    const scan =
+      preview === undefined
+        ? api.createPlan(directoryIds, onProgress("scan"))
+        : api.previewPreset(
+            preview.directoryId,
+            preview.preset,
+            onProgress("scan"),
+          );
+    scan
       .then((plan) => setStage({ name: "preview", plan }))
       .catch((e: unknown) => {
         if (isApiError(e) && e.code === "cancelled") onClose();
+        else if (onFailed) onFailed(describeError(e));
         else setError(describeError(e));
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 마운트 시 한 번만 스캔한다
@@ -541,7 +567,8 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
   }
 
   function close(plan?: Plan) {
-    if (plan) api.discardPlan(plan.id).catch(() => {});
+    // 살펴보기만 한 계획은 코어에 보관되어 있지 않다.
+    if (plan && !readOnly) api.discardPlan(plan.id).catch(() => {});
     onClose();
   }
 
@@ -568,20 +595,22 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
         />
       )}
       {stage.name === "preview" && (
-        <FileError.Provider value={setError}>
-          <Preview
-            plan={stage.plan}
-            busy={busy}
-            presets={presets}
-            onSwapPreset={(directoryId, presetId) =>
-              void swapPreset(stage.plan, directoryId, presetId)
-            }
-            onEdit={(change) => void edit(stage.plan, change)}
-            onClose={() => close(stage.plan)}
-            onFindCross={() => void findCross(stage.plan)}
-            onExecute={() => void execute(stage.plan)}
-          />
-        </FileError.Provider>
+        <ReadOnly.Provider value={readOnly}>
+          <FileError.Provider value={setError}>
+            <Preview
+              plan={stage.plan}
+              busy={busy}
+              presets={presets}
+              onSwapPreset={(directoryId, presetId) =>
+                void swapPreset(stage.plan, directoryId, presetId)
+              }
+              onEdit={(change) => void edit(stage.plan, change)}
+              onClose={() => close(stage.plan)}
+              onFindCross={() => void findCross(stage.plan)}
+              onExecute={() => void execute(stage.plan)}
+            />
+          </FileError.Provider>
+        </ReadOnly.Provider>
       )}
       {stage.name === "result" && (
         <Result
@@ -666,6 +695,7 @@ function Preview(props: {
   onExecute: () => void;
 }) {
   const { plan } = props;
+  const readOnly = useContext(ReadOnly);
   const { count, reclaimBytes } = planTotals(plan);
   const hasChanges =
     plan.directories.some(
@@ -689,6 +719,7 @@ function Preview(props: {
         </span>
       </header>
       <fieldset className="flow-body" disabled={props.busy}>
+        {readOnly && <p className="banner">{t.readOnlyHint}</p>}
         {plan.overlaps
           // 한쪽을 실행에서 빼면 겹치지 않는다.
           .filter(({ outer, inner }) => runs(outer) && runs(inner))
@@ -701,7 +732,7 @@ function Preview(props: {
               {t.overlap(alias(outer), alias(inner))}
             </p>
           ))}
-        {plan.directories.filter(joinsCross).length > 1 && (
+        {!readOnly && plan.directories.filter(joinsCross).length > 1 && (
           <CrossSection
             plan={plan}
             onFind={props.onFindCross}
@@ -726,7 +757,7 @@ function Preview(props: {
         <button type="button" onClick={props.onClose}>
           {t.close}
         </button>
-        {hasChanges && (
+        {hasChanges && !readOnly && (
           <button
             type="button"
             className="primary"
@@ -809,6 +840,7 @@ function DirectorySection(props: {
 }) {
   const { directory, onEdit } = props;
   const { directoryId } = directory;
+  const readOnly = useContext(ReadOnly);
   const [open, setOpen] = useState(props.single);
   const counts = taskCounts(directory);
   const total = counts.reduce((sum, item) => sum + item.count, 0);
@@ -826,6 +858,7 @@ function DirectorySection(props: {
               type="checkbox"
               aria-label={t.includeDirectory(directory.alias)}
               checked={directory.included}
+              disabled={readOnly}
               onChange={(event) =>
                 onEdit({
                   kind: "directory",
@@ -848,14 +881,16 @@ function DirectorySection(props: {
       {directory.skipped !== null && (
         <p className="muted">{t.skipDirectory[directory.skipped]}</p>
       )}
-      {directory.preset !== null && directory.skipped !== "unavailable" && (
-        <PresetChoice
-          alias={directory.alias}
-          current={directory.preset}
-          presets={props.presets}
-          onSwap={props.onSwapPreset}
-        />
-      )}
+      {!readOnly &&
+        directory.preset !== null &&
+        directory.skipped !== "unavailable" && (
+          <PresetChoice
+            alias={directory.alias}
+            current={directory.preset}
+            presets={props.presets}
+            onSwap={props.onSwapPreset}
+          />
+        )}
       {!props.single && directory.skipped === null && (
         <p className="plan-summary">
           <span>
@@ -986,6 +1021,7 @@ function TaskHeading(props: {
   onToggle: (included: boolean) => void;
   children?: React.ReactNode;
 }) {
+  const readOnly = useContext(ReadOnly);
   return (
     <h3>
       <label className="check">
@@ -993,7 +1029,7 @@ function TaskHeading(props: {
           type="checkbox"
           aria-label={t.includeTask(props.title)}
           checked={props.enabled}
-          disabled={!props.active}
+          disabled={!props.active || readOnly}
           onChange={(event) => props.onToggle(event.target.checked)}
         />
         {props.title}
@@ -1088,6 +1124,7 @@ function MoveRow(props: {
   onEdit: (edit: ClassifyEdit) => void;
 }) {
   const { move } = props;
+  const readOnly = useContext(ReadOnly);
   /** 대상 폴더를 고치는 중이면 입력 중인 값. */
   const [folder, setFolder] = useState<string | null>(null);
   const hint = {
@@ -1107,7 +1144,7 @@ function MoveRow(props: {
           type="checkbox"
           aria-label={t.moveLabel(move.file.name)}
           checked={isActiveMove(move)}
-          disabled={isUnmovable(move)}
+          disabled={isUnmovable(move) || readOnly}
           onChange={(event) =>
             props.onEdit({
               kind: "move",
@@ -1123,7 +1160,9 @@ function MoveRow(props: {
           <span className="target"> {hint[move.conflict]}</span>
         )}
       </span>
-      {folder === null ? (
+      {readOnly ? (
+        <span />
+      ) : folder === null ? (
         <button
           type="button"
           className="link"
@@ -1268,6 +1307,7 @@ function GroupCard(props: {
   onKeep: (keep: string[]) => void;
 }) {
   const { group } = props;
+  const readOnly = useContext(ReadOnly);
 
   return (
     <div className={group.included ? "group" : "group excluded"}>
@@ -1276,6 +1316,7 @@ function GroupCard(props: {
           type="checkbox"
           aria-label={group.label}
           checked={group.included}
+          disabled={readOnly}
           onChange={(event) => props.onInclude(event.target.checked)}
         />
         {group.title}
@@ -1300,7 +1341,9 @@ function GroupCard(props: {
                   checked={kept}
                   // 마지막으로 남은 파일은 해제할 수 없다. (FR-0004-13)
                   disabled={
-                    !group.included || (kept && group.keep.length === 1)
+                    readOnly ||
+                    !group.included ||
+                    (kept && group.keep.length === 1)
                   }
                   onChange={(event) =>
                     props.onKeep(

@@ -330,6 +330,27 @@ async fn plan_create(
     .await
 }
 
+/// 저장하지 않은 프리셋으로 디렉터리 하나를 살펴본 결과를 돌려준다. (FR-0002-27)
+/// 계획을 보관하지 않으므로 이 결과는 고치거나 실행할 수 없다.
+#[tauri::command]
+async fn preset_preview(
+    app: AppHandle,
+    directory_id: String,
+    preset: Preset,
+    on_progress: Channel<Progress>,
+) -> CommandResult<Plan> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let (_guard, job) = state.jobs.start(on_progress)?;
+        let target = with_library(&state, |library| {
+            library.preview_target(&directory_id, preset)
+        })?;
+        let cache = HashCache::load(state.data_dir.clone()?.join("hash-cache.json"));
+        plan::create(&[target], &cache, &job)
+    })
+    .await
+}
+
 /// 미리보기에서의 편집을 계획에 반영하고 바뀐 계획을 돌려준다.
 /// 편집에 따라 뒤 작업을 다시 계산하므로 UI 스레드 밖에서 돌린다.
 #[tauri::command]
@@ -845,6 +866,7 @@ pub fn run() {
             preset_export,
             preset_import,
             plan_create,
+            preset_preview,
             plan_update,
             plan_cross,
             plan_preset,

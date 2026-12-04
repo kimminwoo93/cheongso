@@ -23,6 +23,8 @@ function App() {
   const [cleaning, setCleaning] = useState<string[] | null>(null);
   const [historyRunId, setHistoryRunId] = useState<string | null>(null);
   const [version, setVersion] = useState<string | null>(null);
+  /** 프리셋 미리보기를 보는 중이면 다른 화면으로 이동하지 않는다. */
+  const [previewing, setPreviewing] = useState(false);
   const dirty = useRef(false);
   const onDirtyChange = useCallback((value: boolean) => {
     dirty.current = value;
@@ -62,7 +64,7 @@ function App() {
             className={item === page ? "nav-item selected" : "nav-item"}
             aria-current={item === page ? "page" : undefined}
             // 정리 흐름 중에는 다른 화면으로 이동하지 않는다.
-            disabled={cleaning !== null}
+            disabled={cleaning !== null || previewing}
             onClick={() => navigate(item)}
           >
             {ko.nav[item]}
@@ -92,7 +94,10 @@ function App() {
           />
         )}
         {cleaning === null && page === "presets" && (
-          <PresetsPage onDirtyChange={onDirtyChange} />
+          <PresetsPage
+            onDirtyChange={onDirtyChange}
+            onPreviewChange={setPreviewing}
+          />
         )}
         {cleaning === null && page === "history" && (
           <HistoryPage key={historyRunId} initialRunId={historyRunId} />

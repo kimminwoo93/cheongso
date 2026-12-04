@@ -5,6 +5,7 @@ import * as api from "../api";
 import type { DirectoryView, Preset, PresetDefaults } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { describeError, ko } from "../i18n/ko";
+import { CleanupFlow } from "./CleanupFlow";
 import { PresetForm } from "./PresetForm";
 
 const t = ko.presets;
@@ -15,15 +16,24 @@ type Pending =
 type Props = {
   /** 저장하지 않은 변경이 있는지 알린다. 화면을 떠나기 전 확인에 쓴다. */
   onDirtyChange?: (dirty: boolean) => void;
+  /** 미리보기를 보는 중인지 알린다. 그동안 다른 화면으로 이동하지 않게 한다. */
+  onPreviewChange?: (previewing: boolean) => void;
 };
 
-export function PresetsPage({ onDirtyChange }: Props) {
+export function PresetsPage({ onDirtyChange, onPreviewChange }: Props) {
   const [presets, setPresets] = useState<Preset[] | null>(null);
   const [directories, setDirectories] = useState<DirectoryView[]>([]);
   const [defaults, setDefaults] = useState<PresetDefaults | null>(null);
   const [draft, setDraft] = useState<Preset | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  /** 미리보기에 쓸 디렉터리. 고르지 않았으면 읽을 수 있는 첫 디렉터리다. */
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  /** 미리보기를 보는 중이면 그때의 디렉터리와 설정. */
+  const [previewing, setPreviewing] = useState<{
+    directoryId: string;
+    preset: Preset;
+  } | null>(null);
 
   const saved = presets?.find((p) => p.id === draft?.id) ?? null;
   // ID가 없는 초안은 아직 저장되지 않은 새 프리셋이다.
@@ -34,6 +44,13 @@ export function PresetsPage({ onDirtyChange }: Props) {
   useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
+
+  const isPreviewing = previewing !== null;
+  useEffect(() => {
+    onPreviewChange?.(isPreviewing);
+  }, [isPreviewing, onPreviewChange]);
+  // 미리보기 도중 이 화면이 사라져도 이동이 잠긴 채로 남지 않게 한다.
+  useEffect(() => () => onPreviewChange?.(false), [onPreviewChange]);
 
   const reload = useCallback(async () => {
     const [list, dirs] = await Promise.all([
@@ -121,6 +138,26 @@ export function PresetsPage({ onDirtyChange }: Props) {
   );
   const noTasks =
     draft !== null && !draft.dedupe && !draft.versions && !draft.classify;
+
+  const readable = directories.filter((d) => d.status === "ok");
+  const previewDirectory =
+    readable.find((d) => d.id === previewId) ?? readable[0];
+
+  // 편집 중인 초안은 이 컴포넌트가 들고 있으므로 미리보기를 닫으면 그대로 돌아온다.
+  if (previewing !== null)
+    return (
+      <CleanupFlow
+        directoryIds={[]}
+        preview={previewing}
+        // 설정이 잘못돼 살펴보지 못했으면 고칠 수 있는 편집 화면에서 알린다.
+        onFailed={(message) => {
+          setPreviewing(null);
+          setError(message);
+        }}
+        onClose={() => setPreviewing(null)}
+        onShowHistory={() => setPreviewing(null)}
+      />
+    );
 
   return (
     <section className="page split">
@@ -239,6 +276,44 @@ export function PresetsPage({ onDirtyChange }: Props) {
             />
 
             {noTasks && <p className="banner warning">{t.noTasks}</p>}
+
+            <p className="preset-preview">
+              {readable.length === 0 ? (
+                <span className="muted">{t.previewNoDirectory}</span>
+              ) : (
+                <>
+                  <label>
+                    {t.previewWith}
+                    <select
+                      aria-label={t.previewDirectory}
+                      value={previewDirectory?.id ?? ""}
+                      onChange={(event) => setPreviewId(event.target.value)}
+                    >
+                      {readable.map((directory) => (
+                        <option key={directory.id} value={directory.id}>
+                          {directory.alias}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={noTasks || previewDirectory === undefined}
+                    onClick={() => {
+                      if (previewDirectory === undefined) return;
+                      setError(null);
+                      setPreviewing({
+                        directoryId: previewDirectory.id,
+                        preset: draft,
+                      });
+                    }}
+                  >
+                    {t.preview}
+                  </button>
+                  <span className="muted">{t.previewHint}</span>
+                </>
+              )}
+            </p>
 
             {!draft.builtIn && (
               <footer className="form-footer">

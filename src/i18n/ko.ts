@@ -63,6 +63,8 @@ export const ko = {
     reclaimed: (size: string) => `${size} 확보`,
     scanning: "살펴보는 중",
     rescanning: "다시 살펴보는 중",
+    readOnlyHint:
+      "저장하지 않은 프리셋으로 살펴본 결과입니다. 여기서는 고치거나 실행할 수 없고, 파일은 그대로입니다.",
     presetForRun: "프리셋",
     presetForRunLabel: (alias: string) => `${alias}: 이번 실행에 쓸 프리셋`,
     presetSwap: "이 프리셋으로 다시 살펴보기",
@@ -312,6 +314,13 @@ export const ko = {
     deleteLinked:
       "아래 디렉터리에 연결되어 있습니다. 삭제하면 프리셋 없음 상태가 됩니다.",
     noTasks: "이 프리셋은 아무 작업도 하지 않습니다.",
+    previewWith: "미리보기",
+    previewDirectory: "미리보기에 쓸 디렉터리",
+    preview: "이 설정으로 살펴보기",
+    previewHint:
+      "저장하지 않아도 지금 설정으로 살펴봅니다. 파일은 바꾸지 않습니다.",
+    previewNoDirectory:
+      "미리보기에 쓸 수 있는 디렉터리가 없습니다. 디렉터리를 먼저 등록하세요.",
     select: "프리셋을 선택하세요.",
     taskOrder: "작업은 ① → ② → ③ 순서로 실행됩니다.",
   },

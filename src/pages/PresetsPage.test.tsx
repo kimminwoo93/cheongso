@@ -8,10 +8,17 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as api from "../api";
+import type { Plan } from "../api";
 import { builtInPreset, defaults, directory, userPreset } from "../testing";
 import { PresetsPage } from "./PresetsPage";
 
-vi.mock("../api", () => ({
+vi.mock("../api", async (importOriginal) => ({
+  isApiError: (await importOriginal<typeof api>()).isApiError,
+  previewPreset: vi.fn(),
+  cancelJob: vi.fn(),
+  discardPlan: vi.fn(),
+  executePlan: vi.fn(),
+  updatePlan: vi.fn(),
   listPresets: vi.fn(),
   listDirectories: vi.fn(),
   presetDefaults: vi.fn(),
@@ -177,4 +184,184 @@ test("새 프리셋은 저장 전까지 저장되지 않은 상태다", async ()
       expect.objectContaining({ id: "", name: "새 프리셋" }),
     ),
   );
+});
+
+const previewPlan: Plan = {
+  id: "preview1",
+  createdMs: 0,
+  overlaps: [],
+  cross: null,
+  directories: [
+    {
+      directoryId: "d1",
+      alias: "다운로드",
+      path: "/data/dl",
+      skipped: null,
+      included: true,
+      preset: { id: "p1", name: "바꾼 이름", temporary: false },
+      excludedTasks: [],
+      dedupe: {
+        removal: { kind: "trash" },
+        groups: [
+          {
+            id: "g1",
+            size: 1024,
+            included: true,
+            keep: ["/data/dl/a.pdf"],
+            files: ["a.pdf", "a (1).pdf"].map((name) => ({
+              path: `/data/dl/${name}`,
+              name,
+              size: 1024,
+              modifiedMs: 0,
+              createdMs: null,
+            })),
+          },
+        ],
+      },
+      versions: null,
+      classify: {
+        moves: [
+          {
+            id: "m1",
+            file: {
+              path: "/data/dl/보고서.pdf",
+              name: "보고서.pdf",
+              size: 1024,
+              modifiedMs: 0,
+              createdMs: null,
+            },
+            ruleId: null,
+            folder: "문서",
+            name: "보고서.pdf",
+            conflict: null,
+            customFolder: false,
+            included: true,
+          },
+        ],
+        newFolders: ["문서"],
+        unmatchedCount: 0,
+        recentCount: 0,
+        duplicates: null,
+      },
+    },
+  ],
+};
+
+test("저장하지 않은 설정으로 살펴본 결과는 고치거나 실행할 수 없다", async () => {
+  mock.previewPreset.mockResolvedValue(previewPlan);
+  const onPreviewChange = vi.fn();
+  render(<PresetsPage onPreviewChange={onPreviewChange} />);
+  fireEvent.click(await screen.findByRole("button", { name: "내 프리셋" }));
+  fireEvent.change(await nameInput(), { target: { value: "바꾼 이름" } });
+
+  fireEvent.click(button("이 설정으로 살펴보기"));
+
+  expect(mock.previewPreset).toHaveBeenCalledWith(
+    "d1",
+    { ...userPreset, name: "바꾼 이름" },
+    expect.any(Function),
+  );
+  expect(await screen.findByText(/고치거나 실행할 수 없고/)).toBeTruthy();
+  expect(onPreviewChange).toHaveBeenLastCalledWith(true);
+  expect(screen.queryByRole("button", { name: /건 실행/ })).toBeNull();
+  for (const box of screen.getAllByRole<HTMLInputElement>("checkbox"))
+    expect(box.disabled).toBe(true);
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(screen.getByText("보고서.pdf")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /대상 폴더 변경/ })).toBeNull();
+  // 파일을 확인하는 것은 된다.
+  expect(screen.getByRole("button", { name: "보고서.pdf 열기" })).toBeTruthy();
+
+  // 닫으면 고치던 내용 그대로 편집 화면으로 돌아온다.
+  fireEvent.click(button("닫기"));
+
+  expect((await nameInput()).value).toBe("바꾼 이름");
+  expect(screen.getByLabelText("저장하지 않은 변경이 있습니다")).toBeTruthy();
+  expect(onPreviewChange).toHaveBeenLastCalledWith(false);
+  expect(mock.savePreset).not.toHaveBeenCalled();
+  expect(mock.discardPlan).not.toHaveBeenCalled();
+  expect(mock.executePlan).not.toHaveBeenCalled();
+});
+
+test("설정이 잘못됐으면 살펴보지 못한 이유를 알리고 돌아올 수 있다", async () => {
+  mock.previewPreset.mockRejectedValue({
+    code: "invalidPreset",
+    field: "name",
+    reason: "empty",
+  });
+  await openUserPreset();
+
+  fireEvent.click(button("이 설정으로 살펴보기"));
+
+  // 고칠 수 있는 편집 화면으로 바로 돌아와 이유를 보여준다.
+  expect((await screen.findByRole("alert")).textContent).toContain("이름");
+  expect((await nameInput()).value).toBe("내 프리셋");
+  expect(button("이 설정으로 살펴보기")).toBeTruthy();
+});
+
+test("고른 디렉터리로 살펴보고, 읽을 수 없는 디렉터리는 고를 수 없다", async () => {
+  mock.listDirectories.mockResolvedValue([
+    directory({ id: "d0", alias: "외장", status: "missing" }),
+    directory({ id: "d1", alias: "다운로드" }),
+    directory({ id: "d2", alias: "문서" }),
+  ]);
+  mock.previewPreset.mockResolvedValue(previewPlan);
+  await openUserPreset();
+  const select = screen.getByRole<HTMLSelectElement>("combobox", {
+    name: "미리보기에 쓸 디렉터리",
+  });
+
+  expect(within(select).queryByText("외장")).toBeNull();
+  expect(select.value).toBe("d1");
+  fireEvent.change(select, { target: { value: "d2" } });
+  fireEvent.click(button("이 설정으로 살펴보기"));
+
+  expect(mock.previewPreset).toHaveBeenCalledWith(
+    "d2",
+    userPreset,
+    expect.any(Function),
+  );
+});
+
+test("읽을 수 있는 디렉터리가 없으면 살펴볼 수 없다고 알린다", async () => {
+  mock.listDirectories.mockResolvedValue([directory({ status: "missing" })]);
+  await openUserPreset();
+
+  expect(
+    screen.getByText(/미리보기에 쓸 수 있는 디렉터리가 없습니다/),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "이 설정으로 살펴보기" }),
+  ).toBeNull();
+});
+
+test("살펴보는 도중 취소하면 고치던 내용 그대로 돌아온다", async () => {
+  mock.previewPreset.mockRejectedValue({ code: "cancelled" });
+  await openUserPreset();
+  fireEvent.change(await nameInput(), { target: { value: "바꾼 이름" } });
+
+  fireEvent.click(button("이 설정으로 살펴보기"));
+
+  expect((await nameInput()).value).toBe("바꾼 이름");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("기본 제공 프리셋도 살펴볼 수 있고, 작업이 없으면 살펴볼 수 없다", async () => {
+  mock.previewPreset.mockResolvedValue(previewPlan);
+  render(<PresetsPage />);
+  await nameInput();
+
+  fireEvent.click(button("이 설정으로 살펴보기"));
+  expect(mock.previewPreset).toHaveBeenCalledWith(
+    "d1",
+    builtInPreset,
+    expect.any(Function),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "닫기" }));
+
+  fireEvent.click(await screen.findByRole("button", { name: "내 프리셋" }));
+  fireEvent.click(
+    await screen.findByRole("checkbox", { name: "① 중복 파일 제거" }),
+  );
+  expect(button("이 설정으로 살펴보기").disabled).toBe(true);
 });

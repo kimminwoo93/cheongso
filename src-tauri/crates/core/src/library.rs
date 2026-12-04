@@ -159,6 +159,22 @@ impl Library {
             .collect()
     }
 
+    /// 저장하지 않은 프리셋으로 디렉터리 하나를 살펴볼 대상. 프리셋은 저장할 때와 같은
+    /// 기준으로 확인하지만 저장하지는 않는다. (FR-0002-27)
+    pub fn preview_target(
+        &self,
+        directory_id: &str,
+        mut preset: Preset,
+    ) -> Result<Target, CoreError> {
+        let directory = self.directory(directory_id)?.clone();
+        preset::normalize(&mut preset);
+        preset::validate(&preset)?;
+        Ok(Target {
+            directory,
+            preset: Some(preset),
+        })
+    }
+
     /// 내용 보기에 필요한 것: 디렉터리의 경로와 종류 판단에 쓸 범주. (PRD-0007)
     /// 연결된 프리셋의 범주를 쓰고, 없으면 기본 범주를 쓴다.
     pub fn browse_context(&self, id: &str) -> Result<(PathBuf, Vec<Category>), CoreError> {
@@ -763,5 +779,42 @@ mod tests {
 
         let reopened = sandbox.open();
         assert_eq!(reopened.directory(&added.id).unwrap().preset_id, None);
+    }
+
+    #[test]
+    fn a_preview_target_checks_the_draft_but_saves_nothing() {
+        let sandbox = Sandbox::new();
+        let mut library = sandbox.open();
+        let directory = library
+            .add_directory(&sandbox.path("home/work"), false)
+            .unwrap();
+        let saved = library.presets();
+        let mut draft = preset::built_ins().remove(0);
+        draft.id = String::new();
+        draft.name = "  초안  ".into();
+
+        let target = library
+            .preview_target(&directory.id, draft.clone())
+            .unwrap();
+
+        assert_eq!(target.directory.id, directory.id);
+        assert_eq!(target.preset.unwrap().name, "초안");
+        assert_eq!(library.presets(), saved);
+        assert_eq!(
+            library.directory(&directory.id).unwrap().preset_id,
+            directory.preset_id
+        );
+
+        draft.name = "   ".into();
+        assert!(matches!(
+            library.preview_target(&directory.id, draft.clone()),
+            Err(CoreError::InvalidPreset { .. })
+        ));
+        assert_eq!(
+            library
+                .preview_target("없는 디렉터리", preset::built_ins().remove(0))
+                .err(),
+            Some(CoreError::DirectoryNotFound)
+        );
     }
 }

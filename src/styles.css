@@ -850,3 +850,19 @@ fieldset.flow-body {
   align-items: center;
   gap: 6px;
 }
+
+.preset-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.preset-preview label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

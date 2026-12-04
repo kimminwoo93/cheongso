@@ -78,6 +78,21 @@ export const createPlan = (
 ) =>
   invoke<Plan>("plan_create", { ids, onProgress: progressChannel(onProgress) });
 
+/**
+ * 저장하지 않은 프리셋으로 디렉터리 하나를 살펴본다. 파일을 변경하지 않고, 돌려받은 계획은
+ * 고치거나 실행할 수 없다.
+ */
+export const previewPreset = (
+  directoryId: string,
+  preset: Preset,
+  onProgress: (progress: Progress) => void,
+) =>
+  invoke<Plan>("preset_preview", {
+    directoryId,
+    preset,
+    onProgress: progressChannel(onProgress),
+  });
+
 /** 미리보기에서의 편집을 반영하고 바뀐 계획을 받는다. */
 export const updatePlan = (planId: string, edit: PlanEdit) =>
   invoke<Plan>("plan_update", { planId, edit });
