@@ -100,7 +100,7 @@ impl ClassifyPlan {
 }
 
 /// 미리보기에서 사용자가 항목에 가한 편집. 계획을 다시 만들 때 유지한다.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Override {
     pub included: Option<bool>,
     pub folder: Option<String>,

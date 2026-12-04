@@ -57,6 +57,8 @@ export type DirectoryPlan = {
   path: string;
   skipped: SkipDirectory | null;
   included: boolean;
+  /** 이번 실행에서만 끈 작업. */
+  excludedTasks: Task[];
   dedupe: { removal: Removal; groups: DuplicateGroup[] } | null;
   versions: { removal: Removal; groups: VersionGroup[] } | null;
   classify: ClassifyPlan | null;
@@ -121,6 +123,8 @@ export type Plan = {
   id: string;
   createdMs: number;
   directories: DirectoryPlan[];
+  /** 함께 정리하는 디렉터리 가운데 한쪽이 다른 쪽을 포함하는 쌍. */
+  overlaps: { outer: string; inner: string }[];
 };
 
 export type PlanEdit =
@@ -139,12 +143,15 @@ export type PlanEdit =
       groupId: string;
       keep: string[];
     }
+  | { kind: "task"; directoryId: string; task: Task; included: boolean }
   | { kind: "move"; directoryId: string; moveId: string; included: boolean }
   | { kind: "target"; directoryId: string; moveId: string; folder: string };
 
 export type Progress = {
   stage: "scan" | "hash" | "execute" | "undo";
   directory: string;
+  /** 실행 중인 작업. 스캔과 되돌리기에서는 null. */
+  task: Task | null;
   done: number;
   total: number;
   bytesDone: number;
@@ -181,6 +188,8 @@ export type RunDirectory = {
   alias: string;
   path: string;
   summary: RunSummary;
+  /** 작업별 집계. 변경이 기록된 작업만 들어 있다. */
+  tasks: { task: Task; summary: RunSummary }[];
 };
 
 export type Run = {
@@ -197,7 +206,12 @@ export type Run = {
   undoneMs: number | null;
 };
 
-export type RunReport = { run: Run; problems: JournalEntry[] };
+export type RunReport = {
+  run: Run;
+  problems: JournalEntry[];
+  /** 처리하지 못하고 건너뛴 디렉터리. */
+  skipped: { directoryId: string; alias: string; reason: SkipDirectory }[];
+};
 
 export type UndoReport = {
   run: Run;

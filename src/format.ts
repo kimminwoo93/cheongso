@@ -26,6 +26,14 @@ export function formatDateTime(ms: number): string {
   return `${formatDate(ms)} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+/** 걸린 시간. 1분 미만은 초, 그 이상은 분과 초. */
+export function formatDuration(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}초`;
+  const minutes = Math.floor(seconds / 60);
+  return seconds % 60 === 0 ? `${minutes}분` : `${minutes}분 ${seconds % 60}초`;
+}
+
 export function formatCount(count: number): string {
   return count.toLocaleString("ko-KR");
 }

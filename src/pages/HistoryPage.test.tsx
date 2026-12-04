@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as api from "../api";
 import type { JournalEntry, Run } from "../api";
@@ -25,6 +31,7 @@ function run(id: string, change: Partial<Run> = {}): Run {
         alias: "다운로드",
         path: "/data/dl",
         summary: { done: 2, skipped: 0, failed: 0, reclaimedBytes: 0 },
+        tasks: [],
       },
     ],
     undoable: 2,
@@ -148,4 +155,47 @@ test("이력을 읽지 못하면 오류를 보여준다", async () => {
   mock.listHistory.mockRejectedValue({ code: "storage", detail: "x" });
   render(<HistoryPage />);
   expect(await screen.findByRole("alert")).toBeTruthy();
+});
+
+test("여러 디렉터리를 정리한 실행은 디렉터리 하나만 되돌릴 수 있다", async () => {
+  const [downloads] = run("r1").directories;
+  const work = { ...downloads, directoryId: "d2", alias: "작업 폴더" };
+  const trashedOnly = { ...downloads, directoryId: "d3", alias: "사진" };
+  const batch = run("r1", {
+    directories: [downloads, work, trashedOnly],
+    undoable: 2,
+  });
+  mock.listHistory.mockResolvedValue([batch]);
+  mock.historyEntries.mockResolvedValue([
+    moved(1, "a.txt"),
+    { ...moved(2, "b.txt"), directoryId: "d2" },
+    {
+      ...moved(3, "c.txt"),
+      directoryId: "d3",
+      action: { kind: "trash", path: "/data/photo/c.txt" },
+    },
+  ]);
+  mock.undoRun.mockResolvedValue({
+    run: { ...batch, undoable: 1, undoneMs: 9 },
+    restored: 1,
+    problems: [],
+  });
+  render(<HistoryPage />);
+
+  // 휴지통으로만 보낸 디렉터리는 되돌릴 것이 없다.
+  const photo = await screen.findByRole<HTMLButtonElement>("button", {
+    name: "사진만 되돌리기",
+  });
+  await waitFor(() => expect(photo.disabled).toBe(true));
+
+  fireEvent.click(screen.getByRole("button", { name: "작업 폴더만 되돌리기" }));
+  expect(
+    screen.getByText("작업 폴더의 변경을 원래 위치로 되돌릴까요?"),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "되돌리기" }));
+
+  expect(
+    await screen.findByText("1건을 원래 위치로 되돌렸습니다."),
+  ).toBeTruthy();
+  expect(mock.undoRun).toHaveBeenCalledWith("r1", "d2", expect.any(Function));
 });

@@ -95,6 +95,31 @@ pub struct RunDirectory {
     pub alias: String,
     pub path: PathBuf,
     pub summary: RunSummary,
+    /// 작업별 집계. 변경이 한 건이라도 기록된 작업만 들어간다. (FR-0006-23)
+    #[serde(default)]
+    pub tasks: Vec<TaskSummary>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSummary {
+    pub task: Task,
+    pub summary: RunSummary,
+}
+
+impl RunSummary {
+    fn count(&mut self, entry: &JournalEntry) {
+        match (&entry.result, &entry.action) {
+            (Outcome::Done, Action::Trash { .. }) => {
+                self.done += 1;
+                self.reclaimed_bytes += entry.bytes;
+            }
+            (Outcome::Done, _) => self.done += 1,
+            (Outcome::Skipped { .. }, _) => self.skipped += 1,
+            (Outcome::Failed { .. }, _) => self.failed += 1,
+            (Outcome::Pending, _) => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -389,19 +414,22 @@ impl RunWriter<'_> {
                 .iter_mut()
                 .find(|d| d.directory_id == entry.directory_id)
         {
+            directory.summary.count(&entry);
+            let slot = match directory.tasks.iter().position(|t| t.task == entry.task) {
+                Some(index) => index,
+                None => {
+                    directory.tasks.push(TaskSummary {
+                        task: entry.task,
+                        summary: RunSummary::default(),
+                    });
+                    directory.tasks.len() - 1
+                }
+            };
+            directory.tasks[slot].summary.count(&entry);
             match (&entry.result, &entry.action) {
-                (Outcome::Done, Action::Trash { .. }) => {
-                    directory.summary.done += 1;
-                    directory.summary.reclaimed_bytes += entry.bytes;
-                    self.run.trashed += 1;
-                }
-                (Outcome::Done, _) => {
-                    directory.summary.done += 1;
-                    self.run.undoable += 1;
-                }
-                (Outcome::Skipped { .. }, _) => directory.summary.skipped += 1,
-                (Outcome::Failed { .. }, _) => directory.summary.failed += 1,
-                (Outcome::Pending, _) => {}
+                (Outcome::Done, Action::Trash { .. }) => self.run.trashed += 1,
+                (Outcome::Done, _) => self.run.undoable += 1,
+                _ => {}
             }
         }
         Ok(entry)

@@ -12,6 +12,10 @@ const t = ko.directories;
 
 type StatsState = DirectoryStats | "loading" | "failed";
 
+/** 정리를 실행할 수 있는 디렉터리: 읽을 수 있고 프리셋이 연결되어 있다. (FR-0006-01) */
+const canClean = (directory: DirectoryView) =>
+  directory.status === "ok" && directory.presetId !== null;
+
 type Pending =
   | { kind: "overlap"; path: string; overlapping: string[] }
   | { kind: "remove"; directory: DirectoryView };
@@ -19,8 +23,8 @@ type Pending =
 type Props = {
   /** 디렉터리의 내용 보기를 연다. (PRD-0007) */
   onOpen: (directory: DirectoryView) => void;
-  /** 이 디렉터리의 정리를 시작한다(살펴보기 → 미리보기). (FR-0002-09) */
-  onClean: (directory: DirectoryView) => void;
+  /** 이 디렉터리들의 정리를 시작한다(살펴보기 → 미리보기). (FR-0002-09/10) */
+  onClean: (directoryIds: string[]) => void;
   onShowRun: (runId: string) => void;
 };
 
@@ -32,6 +36,7 @@ export function DirectoriesPage({ onOpen, onClean, onShowRun }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [checked, setChecked] = useState<string[]>([]);
 
   const loadStats = useCallback((directory: DirectoryView) => {
     if (directory.status !== "ok") return;
@@ -141,12 +146,31 @@ export function DirectoriesPage({ onOpen, onClean, onShowRun }: Props) {
     }
   }
 
+  const cleanable = (directories ?? []).filter(canClean);
+  // 선택한 뒤 프리셋을 떼거나 경로가 사라진 디렉터리는 넘기지 않는다. 순서는 리스트 순서다.
+  const selected = cleanable.filter((d) => checked.includes(d.id));
+
   return (
     <section className="page">
       <header className="page-header">
         <h1>{t.title}</h1>
         <button type="button" className="primary" onClick={pickAndAdd}>
           + {t.add}
+        </button>
+        {selected.length > 0 && (
+          <button
+            type="button"
+            onClick={() => onClean(selected.map((d) => d.id))}
+          >
+            {t.cleanSelected(formatCount(selected.length))}
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={cleanable.length === 0}
+          onClick={() => onClean(cleanable.map((d) => d.id))}
+        >
+          {t.cleanAll}
         </button>
       </header>
 
@@ -181,8 +205,16 @@ export function DirectoriesPage({ onOpen, onClean, onShowRun }: Props) {
                   void update(directory, { alias });
               }}
               onUpdate={(change) => void update(directory, change)}
+              checked={selected.includes(directory)}
+              onCheck={(on) =>
+                setChecked((current) =>
+                  on
+                    ? [...current, directory.id]
+                    : current.filter((id) => id !== directory.id),
+                )
+              }
               onOpen={() => onOpen(directory)}
-              onClean={() => onClean(directory)}
+              onClean={() => onClean([directory.id])}
               onShowRun={onShowRun}
               onReveal={() => void run(() => api.revealDirectory(directory.id))}
               onRemove={() => setPending({ kind: "remove", directory })}
@@ -250,6 +282,9 @@ type RowProps = {
   presets: Preset[];
   stats: StatsState | undefined;
   renaming: boolean;
+  /** 일괄 정리 대상으로 골랐는가. */
+  checked: boolean;
+  onCheck: (checked: boolean) => void;
   onStartRename: () => void;
   /** null이면 취소. */
   onRename: (alias: string | null) => void;
@@ -266,6 +301,8 @@ function DirectoryRow({
   presets,
   stats,
   renaming,
+  checked,
+  onCheck,
   onStartRename,
   onRename,
   onUpdate,
@@ -278,6 +315,14 @@ function DirectoryRow({
   const unavailable = directory.status !== "ok";
   return (
     <li className={unavailable ? "card unavailable" : "card"}>
+      <input
+        type="checkbox"
+        className="card-check"
+        aria-label={t.select(directory.alias)}
+        checked={checked}
+        disabled={!canClean(directory)}
+        onChange={(event) => onCheck(event.target.checked)}
+      />
       <div className="card-main">
         <div className="card-title">
           {renaming ? (

@@ -24,8 +24,19 @@ import {
   formatCount,
   formatDate,
   formatDateTime,
+  formatDuration,
 } from "../format";
 import { describeError, ko } from "../i18n/ko";
+import {
+  describeProblem,
+  reportCsv,
+  reportFileName,
+  reportText,
+  sourceOf,
+  summaryLine,
+  taskTitle,
+  totals,
+} from "../report";
 
 const t = ko.clean;
 
@@ -43,6 +54,9 @@ type Stage =
     }
   | { name: "preview"; plan: Plan }
   | { name: "result"; report: RunReport; undo: UndoReport | null };
+
+/** 디렉터리 하나에서 작업별로 수행할 변경. 미리보기의 요약에 쓴다. (FR-0006-10) */
+type TaskCount = { task: Task; count: number; reclaimBytes: number };
 
 type Props = {
   directoryIds: string[];
@@ -122,9 +136,9 @@ function versionView(
     );
     notes.push(t.reviewHint(latest.name, later.name));
   }
-  const kept = group.files.filter((f) => group.keep.includes(f.path));
-  if (group.included && kept.length === 1 && kept[0].strippedName !== null) {
-    notes.push(t.renameHint(kept[0].name, kept[0].strippedName));
+  const renamed = group.included ? renamedLatest(group) : null;
+  if (renamed !== null) {
+    notes.push(t.renameHint(renamed.name, renamed.strippedName!));
   }
   return {
     task: "versions",
@@ -162,6 +176,8 @@ type TaskView = {
   removal: Removal;
   groups: GroupView[];
   empty: string;
+  /** 이번 실행에서 이 작업을 수행하는가. */
+  enabled: boolean;
 };
 
 function taskViews(directory: DirectoryPlan): TaskView[] {
@@ -175,6 +191,7 @@ function taskViews(directory: DirectoryPlan): TaskView[] {
         duplicateView(group, directory.path),
       ),
       empty: t.nothing,
+      enabled: !directory.excludedTasks.includes("dedupe"),
     });
   }
   if (directory.versions) {
@@ -187,9 +204,16 @@ function taskViews(directory: DirectoryPlan): TaskView[] {
         versionView(group, archives, directory.path),
       ),
       empty: t.nothingVersions,
+      enabled: !directory.excludedTasks.includes("versions"),
     });
   }
   return views;
+}
+
+/** 하나만 남길 때, 표기를 떼고 이름을 바꿀 최신본. */
+function renamedLatest(group: VersionGroup) {
+  const kept = group.files.filter((file) => group.keep.includes(file.path));
+  return kept.length === 1 && kept[0].strippedName !== null ? kept[0] : null;
 }
 
 /** 그룹에서 제거될 파일. */
@@ -203,19 +227,84 @@ const isUnmovable = (move: ClassifyMove) =>
 const isActiveMove = (move: ClassifyMove) =>
   move.included && !isUnmovable(move);
 
-/** 실행하면 수행할 변경의 수: 치울 파일과 옮길 파일. */
-function countChanges(plan: Plan) {
-  return plan.directories
-    .filter((directory) => directory.included && directory.skipped === null)
-    .reduce((sum, directory) => {
-      const removed = taskViews(directory)
-        .flatMap((view) => view.groups)
+/** 작업별로 수행할 변경의 수와 휴지통으로 보내 확보할 용량. 끈 작업은 0건이다. */
+function taskCounts(directory: DirectoryPlan): TaskCount[] {
+  const off = (task: Task) => directory.excludedTasks.includes(task);
+  const counts: TaskCount[] = [];
+  const removal = (
+    task: Task,
+    kind: Removal["kind"],
+    removed: { size: number }[],
+    renames = 0,
+  ) =>
+    counts.push({
+      task,
+      count: off(task) ? 0 : removed.length + renames,
+      reclaimBytes:
+        !off(task) && kind === "trash"
+          ? removed.reduce((sum, file) => sum + file.size, 0)
+          : 0,
+    });
+
+  if (directory.dedupe) {
+    const { removal: to, groups } = directory.dedupe;
+    removal(
+      "dedupe",
+      to.kind,
+      groups
         .filter((group) => group.included)
-        .flatMap(removedRows).length;
-      const moved = directory.classify?.moves.filter(isActiveMove).length ?? 0;
-      return sum + removed + moved;
-    }, 0);
+        .flatMap((group) =>
+          group.files.filter((file) => !group.keep.includes(file.path)),
+        ),
+    );
+  }
+  if (directory.versions) {
+    const groups = directory.versions.groups.filter((group) => group.included);
+    removal(
+      "versions",
+      directory.versions.removal.kind,
+      groups.flatMap((group) =>
+        group.files.filter((file) => !group.keep.includes(file.path)),
+      ),
+      // 남긴 최신본의 이름을 바꾸는 것도 변경 한 건이다.
+      groups.filter((group) => renamedLatest(group) !== null).length,
+    );
+  }
+  if (directory.classify) {
+    const moving = directory.classify.moves.filter(isActiveMove);
+    // 대상 폴더에 같은 내용이 있는 파일은 옮기지 않고 치운다.
+    const duplicates = moving.filter((move) => move.conflict === "duplicate");
+    counts.push({
+      task: "classify",
+      count: off("classify") ? 0 : moving.length,
+      reclaimBytes:
+        !off("classify") && directory.classify.duplicates?.kind === "trash"
+          ? duplicates.reduce((sum, move) => sum + move.file.size, 0)
+          : 0,
+    });
+  }
+  return counts;
 }
+
+const isRunning = (directory: DirectoryPlan) =>
+  directory.included && directory.skipped === null;
+
+/** 실행하면 수행할 변경의 수와 확보할 용량. */
+function planTotals(plan: Plan) {
+  const counts = plan.directories.filter(isRunning).flatMap(taskCounts);
+  return {
+    count: counts.reduce((sum, item) => sum + item.count, 0),
+    reclaimBytes: counts.reduce((sum, item) => sum + item.reclaimBytes, 0),
+  };
+}
+
+/** 사용자가 확인해야 해서 기본 실행 대상에서 빠져 있는 그룹의 수. (FR-0006-12) */
+const reviewCount = (directory: DirectoryPlan) =>
+  directory.excludedTasks.includes("versions")
+    ? 0
+    : (directory.versions?.groups.filter(
+        (group) => group.needsReview && !group.included,
+      ).length ?? 0);
 
 export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
   const [stage, setStage] = useState<Stage>({
@@ -225,7 +314,11 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
   });
   const [error, setError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const started = useRef(false);
+  /** 계획 편집을 코어에 보내고 응답을 기다리는 중인가. */
+  const editing = useRef(false);
+  const [busy, setBusy] = useState(false);
 
   const onProgress = (kind: "scan" | "run" | "undo") => (progress: Progress) =>
     setStage((current) =>
@@ -254,6 +347,11 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
   }
 
   async function edit(plan: Plan, change: PlanEdit) {
+    // 편집은 하나씩 반영한다. 반영되기 전에 실행하거나 다시 고치면 화면의 계획과
+    // 코어의 계획이 어긋날 수 있다.
+    if (editing.current) return;
+    editing.current = true;
+    setBusy(true);
     setError(null);
     try {
       setStage({
@@ -262,6 +360,9 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
       });
     } catch (e) {
       setError(describeError(e));
+    } finally {
+      editing.current = false;
+      setBusy(false);
     }
   }
 
@@ -282,6 +383,7 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
   async function undo(report: RunReport) {
     setError(null);
     setCancelling(false);
+    setNotice(null);
     setStage({ name: "working", kind: "undo", progress: null });
     try {
       const result = await api.undoRun(report.run.id, null, onProgress("undo"));
@@ -293,6 +395,24 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
     } catch (e) {
       setError(describeError(e));
       setStage({ name: "result", report, undo: null });
+    }
+  }
+
+  async function exportReport(report: RunReport, format: "txt" | "csv") {
+    setError(null);
+    setNotice(null);
+    try {
+      const contents =
+        format === "txt"
+          ? reportText(report)
+          : reportCsv(report.run, await api.historyEntries(report.run.id));
+      const saved = await api.saveReport(
+        reportFileName(report.run, format),
+        contents,
+      );
+      if (saved) setNotice(t.exported);
+    } catch (e) {
+      setError(describeError(e));
     }
   }
 
@@ -326,6 +446,7 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
       {stage.name === "preview" && (
         <Preview
           plan={stage.plan}
+          busy={busy}
           onEdit={(change) => void edit(stage.plan, change)}
           onClose={() => close(stage.plan)}
           onExecute={() => void execute(stage.plan)}
@@ -335,6 +456,8 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
         <Result
           report={stage.report}
           undo={stage.undo}
+          notice={notice}
+          onExport={(format) => void exportReport(stage.report, format)}
           onUndo={() => void undo(stage.report)}
           onShowHistory={() => onShowHistory(stage.report.run.id)}
           onClose={() => close()}
@@ -375,7 +498,13 @@ function Working(props: {
       <progress aria-label={title} {...(max > 0 ? { value, max } : {})} />
       <p>{detail}</p>
       <p className="muted">
-        {[progress?.directory, progress?.current].filter(Boolean).join(" › ")}
+        {[
+          progress?.directory,
+          progress?.task && taskTitle[progress.task],
+          progress?.current,
+        ]
+          .filter(Boolean)
+          .join(" › ")}
       </p>
       <button
         type="button"
@@ -390,35 +519,57 @@ function Working(props: {
 
 function Preview(props: {
   plan: Plan;
+  /** 편집을 반영하는 중이면 고치거나 실행할 수 없다. */
+  busy: boolean;
   onEdit: (edit: PlanEdit) => void;
   onClose: () => void;
   onExecute: () => void;
 }) {
   const { plan } = props;
-  const count = countChanges(plan);
+  const { count, reclaimBytes } = planTotals(plan);
   const hasChanges = plan.directories.some(
     (directory) =>
       taskViews(directory).some((view) => view.groups.length > 0) ||
       (directory.classify?.moves.length ?? 0) > 0,
   );
+  const alias = (id: string) =>
+    plan.directories.find((d) => d.directoryId === id)?.alias ?? id;
+  const single = plan.directories.length === 1;
+  const runs = (id: string) =>
+    plan.directories.find((d) => d.directoryId === id)?.included ?? false;
 
   return (
     <>
       <header className="page-header">
         <h1>{t.planTitle}</h1>
-        <span className="muted">{formatCount(count)}건</span>
+        <span className="muted">
+          {t.planTotal(formatCount(count))}
+          {reclaimBytes > 0 && ` · ${t.reclaim(formatBytes(reclaimBytes))}`}
+        </span>
       </header>
-      <div className="flow-body">
+      <fieldset className="flow-body" disabled={props.busy}>
+        {plan.overlaps
+          // 한쪽을 실행에서 빼면 겹치지 않는다.
+          .filter(({ outer, inner }) => runs(outer) && runs(inner))
+          .map(({ outer, inner }) => (
+            <p
+              key={`${outer}/${inner}`}
+              className="banner warning"
+              role="alert"
+            >
+              {t.overlap(alias(outer), alias(inner))}
+            </p>
+          ))}
         {plan.directories.map((directory) => (
           <DirectorySection
             key={directory.directoryId}
             directory={directory}
             // 디렉터리가 하나뿐이면 디렉터리 단위 제외는 닫기와 같으므로 숨긴다.
-            selectable={plan.directories.length > 1}
+            single={single}
             onEdit={props.onEdit}
           />
         ))}
-      </div>
+      </fieldset>
       <footer className="flow-footer">
         <button type="button" onClick={props.onClose}>
           {t.close}
@@ -427,7 +578,7 @@ function Preview(props: {
           <button
             type="button"
             className="primary"
-            disabled={count === 0}
+            disabled={count === 0 || props.busy}
             onClick={props.onExecute}
           >
             {t.execute(formatCount(count))}
@@ -440,16 +591,24 @@ function Preview(props: {
 
 function DirectorySection(props: {
   directory: DirectoryPlan;
-  selectable: boolean;
+  /** 이 계획의 유일한 디렉터리인가. 그러면 요약 없이 상세를 바로 보여준다. */
+  single: boolean;
   onEdit: (edit: PlanEdit) => void;
 }) {
   const { directory, onEdit } = props;
   const { directoryId } = directory;
+  const [open, setOpen] = useState(props.single);
+  const counts = taskCounts(directory);
+  const total = counts.reduce((sum, item) => sum + item.count, 0);
+  const reclaimBytes = counts.reduce((sum, item) => sum + item.reclaimBytes, 0);
+  const review = reviewCount(directory);
+  const toggleTask = (task: Task) => (included: boolean) =>
+    onEdit({ kind: "task", directoryId, task, included });
 
   return (
-    <section className="plan-directory">
+    <section className="plan-directory" aria-label={directory.alias}>
       <h2>
-        {props.selectable && directory.skipped === null ? (
+        {!props.single && directory.skipped === null ? (
           <label className="check">
             <input
               type="checkbox"
@@ -468,43 +627,109 @@ function DirectorySection(props: {
         ) : (
           directory.alias
         )}
+        {!props.single && review > 0 && (
+          <span className="badge warning">
+            {t.reviewCount(formatCount(review))}
+          </span>
+        )}
       </h2>
       {directory.skipped !== null && (
         <p className="muted">{t.skipDirectory[directory.skipped]}</p>
       )}
-      {taskViews(directory).map((view) => (
-        <TaskSection
-          key={view.task}
-          view={view}
-          active={directory.included}
-          onInclude={(groupId, included) =>
-            onEdit({
-              kind: "group",
-              directoryId,
-              task: view.task,
-              groupId,
-              included,
-            })
-          }
-          onKeep={(groupId, keep) =>
-            onEdit({
-              kind: "keep",
-              directoryId,
-              task: view.task,
-              groupId,
-              keep,
-            })
-          }
-        />
-      ))}
-      {directory.classify && (
+      {!props.single && directory.skipped === null && (
+        <p className="plan-summary">
+          <span>
+            {!directory.included
+              ? t.excludedDirectory
+              : total === 0
+                ? t.nothingToDo
+                : [
+                    ...counts.map((item) =>
+                      t.taskCount(
+                        taskTitle[item.task],
+                        formatCount(item.count),
+                      ),
+                    ),
+                    reclaimBytes > 0 && t.reclaim(formatBytes(reclaimBytes)),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+          </span>
+          <button
+            type="button"
+            className="link"
+            aria-expanded={open}
+            aria-label={t.expand(directory.alias)}
+            onClick={() => setOpen(!open)}
+          >
+            {open ? t.hideDetails : t.showDetails}
+          </button>
+        </p>
+      )}
+      {open &&
+        taskViews(directory).map((view) => (
+          <TaskSection
+            key={view.task}
+            view={view}
+            active={directory.included}
+            onToggle={toggleTask(view.task)}
+            onInclude={(groupId, included) =>
+              onEdit({
+                kind: "group",
+                directoryId,
+                task: view.task,
+                groupId,
+                included,
+              })
+            }
+            onKeep={(groupId, keep) =>
+              onEdit({
+                kind: "keep",
+                directoryId,
+                task: view.task,
+                groupId,
+                keep,
+              })
+            }
+          />
+        ))}
+      {open && directory.classify && (
         <ClassifySection
           plan={directory.classify}
           active={directory.included}
+          enabled={!directory.excludedTasks.includes("classify")}
+          onToggle={toggleTask("classify")}
           onEdit={(edit) => onEdit({ ...edit, directoryId })}
         />
       )}
     </section>
+  );
+}
+
+/** 작업 제목과, 이번 실행에서 그 작업을 켜고 끄는 체크박스. (FR-0006-05/11) */
+function TaskHeading(props: {
+  title: string;
+  enabled: boolean;
+  /** 디렉터리가 실행에서 빠져 있으면 고칠 수 없다. */
+  active: boolean;
+  onToggle: (included: boolean) => void;
+  children?: React.ReactNode;
+}) {
+  return (
+    <h3>
+      <label className="check">
+        <input
+          type="checkbox"
+          aria-label={t.includeTask(props.title)}
+          checked={props.enabled}
+          disabled={!props.active}
+          onChange={(event) => props.onToggle(event.target.checked)}
+        />
+        {props.title}
+      </label>
+      {!props.enabled && <span className="badge">{t.taskOff}</span>}
+      {props.children}
+    </h3>
   );
 }
 
@@ -515,9 +740,12 @@ type ClassifyEdit =
 function ClassifySection(props: {
   plan: ClassifyPlan;
   active: boolean;
+  enabled: boolean;
+  onToggle: (included: boolean) => void;
   onEdit: (edit: ClassifyEdit) => void;
 }) {
   const { plan } = props;
+  const shows = props.active && props.enabled;
   const [shown, setShown] = useState(FILE_PAGE);
   const moving = plan.moves.filter(isActiveMove);
   const summary = [
@@ -540,13 +768,18 @@ function ClassifySection(props: {
 
   return (
     <section className="plan-task" aria-label={t.classifyTitle}>
-      <h3>{t.classifyTitle}</h3>
+      <TaskHeading
+        title={t.classifyTitle}
+        enabled={props.enabled}
+        active={props.active}
+        onToggle={props.onToggle}
+      />
       {plan.moves.length + plan.unmatchedCount + plan.recentCount === 0 ? (
         <p className="muted">{t.nothingClassify}</p>
       ) : (
         <p className="muted">{summary.join(" · ")}</p>
       )}
-      {props.active &&
+      {shows &&
         [...folders.entries()]
           .sort(([a], [b]) => a.localeCompare(b, "ko"))
           .map(([folder, moves]) => (
@@ -569,7 +802,7 @@ function ClassifySection(props: {
               </ul>
             </details>
           ))}
-      {props.active && plan.moves.length > shown && (
+      {shows && plan.moves.length > shown && (
         <button type="button" onClick={() => setShown(shown + FILE_PAGE)}>
           {t.moreFiles(formatCount(plan.moves.length - shown))}
         </button>
@@ -657,10 +890,12 @@ function TaskSection(props: {
   view: TaskView;
   /** 디렉터리가 실행에 포함되어 있는가. */
   active: boolean;
+  onToggle: (included: boolean) => void;
   onInclude: (groupId: string, included: boolean) => void;
   onKeep: (groupId: string, keep: string[]) => void;
 }) {
   const { view } = props;
+  const shows = props.active && view.enabled;
   const [shown, setShown] = useState(GROUP_PAGE);
   const removed = view.groups.filter((g) => g.included).flatMap(removedRows);
   const bytes = removed.reduce((sum, row) => sum + row.size, 0);
@@ -668,23 +903,27 @@ function TaskSection(props: {
 
   return (
     <section className="plan-task" aria-label={view.title}>
-      <h3>
-        {view.title}
+      <TaskHeading
+        title={view.title}
+        enabled={view.enabled}
+        active={props.active}
+        onToggle={props.onToggle}
+      >
         {review > 0 && (
           <span className="badge warning">
             {t.needsReview} {formatCount(review)}
           </span>
         )}
-      </h3>
+      </TaskHeading>
       {view.groups.length === 0 && <p className="muted">{view.empty}</p>}
-      {props.active && view.groups.length > 0 && (
+      {shows && view.groups.length > 0 && (
         <p className="muted">
           {view.removal.kind === "trash"
             ? `${t.toTrash(formatCount(removed.length))} · ${t.reclaim(formatBytes(bytes))}`
             : t.toArchive(formatCount(removed.length), view.removal.folder)}
         </p>
       )}
-      {props.active &&
+      {shows &&
         view.groups
           .slice(0, shown)
           .map((group) => (
@@ -696,7 +935,7 @@ function TaskSection(props: {
               onKeep={(keep) => props.onKeep(group.id, keep)}
             />
           ))}
-      {props.active && view.groups.length > shown && (
+      {shows && view.groups.length > shown && (
         <button type="button" onClick={() => setShown(shown + GROUP_PAGE)}>
           {t.moreGroups(formatCount(view.groups.length - shown))}
         </button>
@@ -773,38 +1012,35 @@ function GroupCard(props: {
   );
 }
 
-function describeProblem(entry: JournalEntry): [string, string] {
-  if (entry.result.status === "skipped")
-    return [t.skippedLabel, t.skipReason[entry.result.reason]];
-  if (entry.result.status === "failed")
-    return [t.failedLabel, entry.result.detail];
-  return ["", ""];
-}
-
 function Result(props: {
   report: RunReport;
   undo: UndoReport | null;
+  notice: string | null;
+  onExport: (format: "txt" | "csv") => void;
   onUndo: () => void;
   onShowHistory: () => void;
   onClose: () => void;
 }) {
-  const { run, problems } = props.report;
-  const total = run.directories.reduce(
-    (sum, d) => ({
-      done: sum.done + d.summary.done,
-      skipped: sum.skipped + d.summary.skipped,
-      failed: sum.failed + d.summary.failed,
-      reclaimedBytes: sum.reclaimedBytes + d.summary.reclaimedBytes,
-    }),
-    { done: 0, skipped: 0, failed: 0, reclaimedBytes: 0 },
-  );
-  const pathOf = (entry: JournalEntry) =>
-    entry.action.kind === "move" ? entry.action.from : entry.action.path;
+  const { run, problems, skipped } = props.report;
+  const total = totals(run);
+  /** 디렉터리 경로를 뗀 이름으로 보여준다. */
+  const shortName = (entry: JournalEntry) => {
+    const root = run.directories.find(
+      (d) => d.directoryId === entry.directoryId,
+    )?.path;
+    const path = sourceOf(entry);
+    return root === undefined ? path : relativeTo(root)(path);
+  };
 
   return (
     <>
       <header className="page-header">
         <h1>{run.cancelled ? t.stopped : t.finished}</h1>
+        {run.finishedMs !== null && (
+          <span className="muted">
+            {t.duration(formatDuration(run.finishedMs - run.startedMs))}
+          </span>
+        )}
       </header>
       <div className="flow-body">
         <p>
@@ -826,27 +1062,62 @@ function Result(props: {
               ` ${t.undoProblems(formatCount(props.undo.problems.length))}`}
           </p>
         )}
-        {problems.length > 0 && (
-          <details open>
-            <summary>{t.problems(formatCount(problems.length))}</summary>
-            <ul className="problems">
-              {problems.map((entry) => {
-                const [label, reason] = describeProblem(entry);
-                return (
-                  <li key={entry.seq}>
-                    <span className="tag">{label}</span>
-                    <span className="name" title={pathOf(entry)}>
-                      {pathOf(entry)}
-                    </span>
-                    <span className="muted">{reason}</span>
-                  </li>
-                );
-              })}
-            </ul>
-          </details>
-        )}
+        {props.notice !== null && <p className="banner">{props.notice}</p>}
+        <ul className="run-directories">
+          {run.directories.map((directory) => {
+            const own = problems.filter(
+              (entry) => entry.directoryId === directory.directoryId,
+            );
+            return (
+              <li key={directory.directoryId} aria-label={directory.alias}>
+                <strong>{directory.alias}</strong>
+                <span>{summaryLine(directory.summary)}</span>
+                {directory.tasks.length > 0 && (
+                  <span className="muted">
+                    {directory.tasks
+                      .map(({ task, summary }) =>
+                        t.taskCount(taskTitle[task], formatCount(summary.done)),
+                      )
+                      .join(" · ")}
+                  </span>
+                )}
+                {own.length > 0 && (
+                  <details open>
+                    <summary>{t.problems(formatCount(own.length))}</summary>
+                    <ul className="problems">
+                      {own.map((entry) => {
+                        const [label, reason] = describeProblem(entry);
+                        return (
+                          <li key={entry.seq}>
+                            <span className="tag">{label}</span>
+                            <span className="name" title={sourceOf(entry)}>
+                              {shortName(entry)}
+                            </span>
+                            <span className="muted">{reason}</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </details>
+                )}
+              </li>
+            );
+          })}
+          {skipped.map((directory) => (
+            <li key={directory.directoryId} aria-label={directory.alias}>
+              <strong>{directory.alias}</strong>
+              <span className="muted">{t.skipDirectory[directory.reason]}</span>
+            </li>
+          ))}
+        </ul>
       </div>
       <footer className="flow-footer">
+        <button type="button" onClick={() => props.onExport("txt")}>
+          {t.exportText}
+        </button>
+        <button type="button" onClick={() => props.onExport("csv")}>
+          {t.exportCsv}
+        </button>
         <button type="button" onClick={props.onShowHistory}>
           {t.showHistory}
         </button>

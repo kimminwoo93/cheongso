@@ -164,6 +164,7 @@ type Plan = {
   id: string;
   createdMs: number;
   directories: DirectoryPlan[];
+  overlaps: { outer: string; inner: string }[]; // 함께 고른 디렉터리 중 포함 관계인 쌍 (FR-0006-06)
 };
 
 type DirectoryPlan = {
@@ -172,6 +173,7 @@ type DirectoryPlan = {
   path: string;
   skipped: "noPreset" | "unavailable" | "noTasks" | null; // 건너뛴 사유
   included: boolean; // 미리보기에서 디렉터리 단위 제외
+  excludedTasks: Task[]; // 이번 실행에서만 끈 작업. 프리셋은 그대로다 (FR-0006-05/11)
   dedupe: DedupePlan | null;
   versions: VersionPlan | null;
   classify: ClassifyPlan | null;
@@ -242,6 +244,7 @@ type PlanEdit =
       groupId: string;
       keep: string[];
     }
+  | { kind: "task"; directoryId: string; task: Task; included: boolean }
   | { kind: "move"; directoryId: string; moveId: string; included: boolean }
   | { kind: "target"; directoryId: string; moveId: string; folder: string };
 ```
@@ -291,13 +294,18 @@ type Run = {
     alias: string;
     path: string;
     summary: RunSummary;
+    tasks: { task: Task; summary: RunSummary }[]; // 변경이 기록된 작업만 (FR-0006-23)
   }[];
   undoable: number; // 되돌릴 수 있는 이동의 수
   trashed: number; // 휴지통으로 보낸 파일 수 (앱에서 되돌릴 수 없음)
   undoneMs: number | null;
 };
 
-type RunReport = { run: Run; problems: JournalEntry[] }; // problems = 건너뜀·실패 항목
+type RunReport = {
+  run: Run;
+  problems: JournalEntry[]; // 건너뜀·실패 항목
+  skipped: { directoryId: string; alias: string; reason: SkipDirectory }[]; // 처리하지 못한 디렉터리
+};
 ```
 
 - `history/index.json`에는 `Run` 목록을, `<runId>.jsonl`에는 `JournalEntry`를 한 줄씩 기록한다.

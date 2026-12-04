@@ -106,6 +106,10 @@ export const undoRun = (
     onProgress: progressChannel(onProgress),
   });
 
+/** 저장 위치를 묻고 리포트를 저장한다. 취소하면 false. */
+export const saveReport = (fileName: string, contents: string) =>
+  invoke<boolean>("report_save", { fileName, contents });
+
 export const listPresets = () => invoke<Preset[]>("preset_list");
 
 export const presetDefaults = () => invoke<PresetDefaults>("preset_defaults");

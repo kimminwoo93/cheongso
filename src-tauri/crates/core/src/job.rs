@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::error::CoreError;
+use crate::history::Task;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +25,8 @@ pub struct Progress {
     pub stage: Stage,
     /// 처리 중인 디렉터리의 표시 이름.
     pub directory: String,
+    /// 실행 중인 작업. 스캔과 되돌리기에서는 `None`.
+    pub task: Option<Task>,
     pub done: u64,
     /// 0이면 전체를 아직 모른다.
     pub total: u64,
@@ -38,12 +41,18 @@ impl Progress {
         Self {
             stage,
             directory: directory.to_string(),
+            task: None,
             done: 0,
             total: 0,
             bytes_done: 0,
             bytes_total: 0,
             current: None,
         }
+    }
+
+    pub fn task(mut self, task: Task) -> Self {
+        self.task = Some(task);
+        self
     }
 
     pub fn count(mut self, done: u64, total: u64) -> Self {

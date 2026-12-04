@@ -28,6 +28,8 @@ vi.mock("../api", async (importOriginal) => ({
   executePlan: vi.fn(),
   cancelJob: vi.fn(),
   undoRun: vi.fn(),
+  historyEntries: vi.fn(),
+  saveReport: vi.fn(),
 }));
 
 const mock = vi.mocked(api);
@@ -53,6 +55,7 @@ function plan(change: Partial<Plan["directories"][number]> = {}): Plan {
         path: "/data/dl",
         skipped: null,
         included: true,
+        excludedTasks: [],
         dedupe: {
           removal: { kind: "trash" },
           groups: [
@@ -70,6 +73,7 @@ function plan(change: Partial<Plan["directories"][number]> = {}): Plan {
         ...change,
       },
     ],
+    overlaps: [],
   };
 }
 
@@ -85,6 +89,7 @@ function run(change: Partial<Run> = {}): Run {
         alias: "다운로드",
         path: "/data/dl",
         summary: { done: 2, skipped: 0, failed: 0, reclaimedBytes: 2048 },
+        tasks: [],
       },
     ],
     undoable: 0,
@@ -225,6 +230,7 @@ test("실행하면 결과와 문제 항목을 보여준다", async () => {
           alias: "다운로드",
           path: "/data/dl",
           summary: { done: 1, skipped: 1, failed: 0, reclaimedBytes: 1024 },
+          tasks: [],
         },
       ],
       trashed: 1,
@@ -240,6 +246,7 @@ test("실행하면 결과와 문제 항목을 보여준다", async () => {
         undone: false,
       },
     ],
+    skipped: [],
   };
   mock.executePlan.mockResolvedValue(report);
   show();
@@ -262,7 +269,11 @@ test("실행하면 결과와 문제 항목을 보여준다", async () => {
 
 test("보관 폴더로 옮긴 실행은 결과 화면에서 바로 되돌릴 수 있다", async () => {
   const archived = run({ undoable: 2, trashed: 0 });
-  mock.executePlan.mockResolvedValue({ run: archived, problems: [] });
+  mock.executePlan.mockResolvedValue({
+    run: archived,
+    problems: [],
+    skipped: [],
+  });
   mock.undoRun.mockResolvedValue({
     run: { ...archived, undoable: 0, undoneMs: 5 },
     restored: 2,
@@ -286,6 +297,7 @@ test("스캔 중에는 진행 상황을 보여주고 취소하면 돌아간다",
     onProgress({
       stage: "scan",
       directory: "다운로드",
+      task: null,
       done: 1200,
       total: 0,
       bytesDone: 0,
@@ -602,4 +614,357 @@ test("옮길 파일이 없으면 없다고 알린다", async () => {
   show();
   expect(await screen.findByText("옮길 파일이 없습니다.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: /건 실행/ })).toBeNull();
+});
+
+/** 파일 하나를 문서 폴더로 옮기는 분류 계획. */
+const oneMove = () =>
+  classifyPlan({ moves: [move("보고서.pdf", "문서")], newFolders: [] })
+    .directories[0].classify;
+
+/** 디렉터리 셋: 중복이 있는 다운로드, 정리할 것이 없는 작업 폴더, 읽을 수 없는 외장 백업. */
+function batchPlan(): Plan {
+  const [downloads] = plan({
+    classify: oneMove(),
+  }).directories;
+  return {
+    id: "plan1",
+    createdMs: 0,
+    directories: [
+      downloads,
+      {
+        ...downloads,
+        directoryId: "d2",
+        alias: "작업 폴더",
+        path: "/data/work",
+        dedupe: null,
+        classify: null,
+        versions: {
+          removal: { kind: "archive", folder: "_이전 버전" },
+          groups: versionsPlan({ needsReview: true, included: false })
+            .directories[0].versions!.groups,
+        },
+      },
+      {
+        ...downloads,
+        directoryId: "d3",
+        alias: "외장 백업",
+        path: "/Volumes/Backup",
+        skipped: "unavailable",
+        included: false,
+        dedupe: null,
+        classify: null,
+      },
+    ],
+    overlaps: [],
+  };
+}
+
+const showBatch = () =>
+  render(
+    <CleanupFlow
+      directoryIds={["d1", "d2", "d3"]}
+      onClose={onClose}
+      onShowHistory={onShowHistory}
+    />,
+  );
+
+test("여러 디렉터리는 디렉터리별·작업별 요약과 합계를 보여준다", async () => {
+  mock.createPlan.mockResolvedValue(batchPlan());
+  showBatch();
+
+  const downloads = await screen.findByRole("region", { name: "다운로드" });
+  expect(mock.createPlan).toHaveBeenCalledWith(
+    ["d1", "d2", "d3"],
+    expect.any(Function),
+  );
+  expect(
+    within(downloads).getByText(
+      "중복 파일 제거 2 · 자동 분류 1 · 2.0KB 확보 예상",
+    ),
+  ).toBeTruthy();
+  const work = screen.getByRole("region", { name: "작업 폴더" });
+  expect(within(work).getByText("정리할 항목 없음")).toBeTruthy();
+  expect(within(work).getByText("확인 필요 1")).toBeTruthy();
+  const backup = screen.getByRole("region", { name: "외장 백업" });
+  expect(
+    within(backup).getByText("건너뜀: 디렉터리를 읽을 수 없음"),
+  ).toBeTruthy();
+  expect(within(backup).queryByRole("checkbox")).toBeNull();
+  expect(screen.getByText("3건 · 2.0KB 확보 예상")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "3건 실행" })).toBeTruthy();
+});
+
+test("여러 디렉터리의 상세는 접혀 있다가 펼치면 항목을 고칠 수 있다", async () => {
+  mock.createPlan.mockResolvedValue(batchPlan());
+  mock.updatePlan.mockResolvedValue(batchPlan());
+  showBatch();
+
+  const work = await screen.findByRole("region", { name: "작업 폴더" });
+  expect(
+    within(work).queryByRole("checkbox", { name: /그룹 정리/ }),
+  ).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "작업 폴더 상세 보기" }));
+  fireEvent.click(within(work).getByRole("checkbox", { name: /그룹 정리/ }));
+
+  expect(mock.updatePlan).toHaveBeenCalledWith(
+    "plan1",
+    expect.objectContaining({
+      kind: "group",
+      directoryId: "d2",
+      task: "versions",
+      included: true,
+    }),
+  );
+});
+
+test("디렉터리를 제외하면 그 변경은 합계에서 빠진다", async () => {
+  const excluded = batchPlan();
+  excluded.directories[0].included = false;
+  mock.createPlan.mockResolvedValue(batchPlan());
+  mock.updatePlan.mockResolvedValue(excluded);
+  showBatch();
+
+  fireEvent.click(
+    await screen.findByRole("checkbox", { name: "다운로드 포함" }),
+  );
+
+  expect(mock.updatePlan).toHaveBeenCalledWith("plan1", {
+    kind: "directory",
+    directoryId: "d1",
+    included: false,
+  });
+  const downloads = await screen.findByRole("region", { name: "다운로드" });
+  expect(await within(downloads).findByText("이번 실행에서 제외")).toBeTruthy();
+  const execute = screen.getByRole<HTMLButtonElement>("button", {
+    name: "0건 실행",
+  });
+  expect(execute.disabled).toBe(true);
+});
+
+test("작업을 끄면 편집을 보내고 그 작업의 변경은 세지 않는다", async () => {
+  const off = plan({
+    excludedTasks: ["dedupe"],
+    classify: oneMove(),
+  });
+  mock.createPlan.mockResolvedValue(plan({ classify: oneMove() }));
+  mock.updatePlan.mockResolvedValue(off);
+  show();
+
+  fireEvent.click(
+    await screen.findByRole("checkbox", { name: "중복 파일 제거 실행" }),
+  );
+
+  expect(mock.updatePlan).toHaveBeenCalledWith("plan1", {
+    kind: "task",
+    directoryId: "d1",
+    task: "dedupe",
+    included: false,
+  });
+  expect(await screen.findByText("이번 실행에서 끔")).toBeTruthy();
+  expect(screen.queryByRole("checkbox", { name: /그룹 정리/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "1건 실행" })).toBeTruthy();
+});
+
+test("포함 관계인 디렉터리를 함께 고르면 경고한다", async () => {
+  mock.createPlan.mockResolvedValue({
+    ...batchPlan(),
+    overlaps: [{ outer: "d1", inner: "d2" }],
+  });
+  showBatch();
+
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "다운로드 안에 작업 폴더이(가) 있습니다.",
+  );
+});
+
+function batchReport(): RunReport {
+  const summary = { done: 3, skipped: 0, failed: 1, reclaimedBytes: 2048 };
+  return {
+    run: run({
+      startedMs: 0,
+      finishedMs: 12_000,
+      directories: [
+        {
+          directoryId: "d1",
+          alias: "다운로드",
+          path: "/data/dl",
+          summary,
+          tasks: [
+            {
+              task: "dedupe",
+              summary: { ...summary, done: 2 },
+            },
+            {
+              task: "classify",
+              summary: { done: 1, skipped: 0, failed: 0, reclaimedBytes: 0 },
+            },
+          ],
+        },
+        {
+          directoryId: "d2",
+          alias: "작업 폴더",
+          path: "/data/work",
+          summary: { done: 0, skipped: 0, failed: 0, reclaimedBytes: 0 },
+          tasks: [],
+        },
+      ],
+    }),
+    problems: [
+      {
+        seq: 4,
+        directoryId: "d1",
+        task: "dedupe",
+        action: { kind: "trash", path: "/data/dl/sub/잠금.pdf" },
+        result: { status: "failed", detail: "file is in use" },
+        bytes: 1024,
+        undone: false,
+      },
+    ],
+    skipped: [{ directoryId: "d3", alias: "외장 백업", reason: "unavailable" }],
+  };
+}
+
+test("결과는 디렉터리별·작업별 건수와 건너뛴 디렉터리, 소요 시간을 보여준다", async () => {
+  mock.createPlan.mockResolvedValue(batchPlan());
+  mock.executePlan.mockResolvedValue(batchReport());
+  showBatch();
+  fireEvent.click(await screen.findByRole("button", { name: "3건 실행" }));
+
+  expect(await screen.findByText("소요 시간 12초")).toBeTruthy();
+  const downloads = screen.getByRole("listitem", { name: "다운로드" });
+  expect(
+    within(downloads).getByText("3건 정리 · 실패 1 · 2.0KB 확보"),
+  ).toBeTruthy();
+  expect(
+    within(downloads).getByText("중복 파일 제거 2 · 자동 분류 1"),
+  ).toBeTruthy();
+  expect(within(downloads).getByText("sub/잠금.pdf")).toBeTruthy();
+  expect(within(downloads).getByText("file is in use")).toBeTruthy();
+  const backup = screen.getByRole("listitem", { name: "외장 백업" });
+  expect(
+    within(backup).getByText("건너뜀: 디렉터리를 읽을 수 없음"),
+  ).toBeTruthy();
+});
+
+test("리포트를 텍스트와 CSV로 내보낸다", async () => {
+  const report = batchReport();
+  mock.createPlan.mockResolvedValue(batchPlan());
+  mock.executePlan.mockResolvedValue(report);
+  mock.saveReport.mockResolvedValue(true);
+  mock.historyEntries.mockResolvedValue(report.problems);
+  showBatch();
+  fireEvent.click(await screen.findByRole("button", { name: "3건 실행" }));
+
+  fireEvent.click(
+    await screen.findByRole("button", { name: "리포트 내보내기" }),
+  );
+  expect(await screen.findByText("리포트를 저장했습니다.")).toBeTruthy();
+  const [textName, text] = mock.saveReport.mock.calls[0];
+  expect(textName).toMatch(/^청소-리포트-\d{8}-\d{4}\.txt$/);
+  expect(text).toContain("외장 백업 — 건너뜀: 디렉터리를 읽을 수 없음");
+
+  fireEvent.click(screen.getByRole("button", { name: "CSV로 내보내기" }));
+  await waitFor(() => expect(mock.saveReport).toHaveBeenCalledTimes(2));
+  expect(mock.historyEntries).toHaveBeenCalledWith("r1");
+  const [csvName, csv] = mock.saveReport.mock.calls[1];
+  expect(csvName).toMatch(/\.csv$/);
+  expect(csv).toContain("다운로드,중복 파일 제거,휴지통,실패,file is in use");
+});
+
+test("저장을 취소하면 저장했다고 알리지 않는다", async () => {
+  mock.executePlan.mockResolvedValue({ ...batchReport(), skipped: [] });
+  mock.saveReport.mockResolvedValue(false);
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "2건 실행" }));
+
+  fireEvent.click(
+    await screen.findByRole("button", { name: "리포트 내보내기" }),
+  );
+
+  await waitFor(() => expect(mock.saveReport).toHaveBeenCalled());
+  expect(screen.queryByText("리포트를 저장했습니다.")).toBeNull();
+});
+
+test("실행 중에는 처리 중인 디렉터리와 작업을 보여준다", async () => {
+  mock.executePlan.mockImplementation((_id, onProgress) => {
+    onProgress({
+      stage: "execute",
+      directory: "작업 폴더",
+      task: "versions",
+      done: 87,
+      total: 151,
+      bytesDone: 0,
+      bytesTotal: 0,
+      current: "견적서_v2.xlsx",
+    });
+    return new Promise(() => {});
+  });
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "2건 실행" }));
+
+  expect(
+    await screen.findByText("작업 폴더 › 파일 최신화 › 견적서_v2.xlsx"),
+  ).toBeTruthy();
+  expect(screen.getByText("87 / 151")).toBeTruthy();
+});
+
+test("편집을 반영하는 동안에는 실행하거나 다시 고칠 수 없다", async () => {
+  let finish: (plan: Plan) => void = () => {};
+  mock.updatePlan.mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  show();
+  const group = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: /그룹 정리/,
+  });
+
+  fireEvent.click(group);
+
+  const execute = screen.getByRole<HTMLButtonElement>("button", {
+    name: "2건 실행",
+  });
+  await waitFor(() => expect(execute.disabled).toBe(true));
+  expect(group.matches(":disabled")).toBe(true);
+
+  finish(plan());
+  await waitFor(() => expect(execute.disabled).toBe(false));
+  expect(mock.updatePlan).toHaveBeenCalledTimes(1);
+});
+
+test("이름을 바꿀 최신본과 분류가 치울 중복도 건수와 확보 용량에 넣는다", async () => {
+  const [versions] = versionsPlan({
+    files: [
+      version("견적서_v1.xlsx", 1, 12),
+      version("견적서_v2.xlsx", 2, 20, { strippedName: "견적서.xlsx" }),
+    ],
+    keep: ["/data/dl/견적서_v2.xlsx"],
+  }).directories;
+  mock.createPlan.mockResolvedValue(
+    plan({
+      dedupe: null,
+      versions: versions.versions,
+      classify: classifyPlan({
+        moves: [move("a.pdf", "문서", { conflict: "duplicate" })],
+        newFolders: [],
+      }).directories[0].classify,
+    }),
+  );
+  show();
+
+  // 구버전 보관 1 + 이름 변경 1 + 분류 중복 1(휴지통, 1KB).
+  expect(await screen.findByText("3건 · 1.0KB 확보 예상")).toBeTruthy();
+});
+
+test("포함 관계 경고는 한쪽을 제외하면 사라진다", async () => {
+  const overlapping = batchPlan();
+  overlapping.overlaps = [{ outer: "d1", inner: "d2" }];
+  overlapping.directories[1].included = false;
+  mock.createPlan.mockResolvedValue(overlapping);
+  showBatch();
+
+  await screen.findByRole("region", { name: "다운로드" });
+  expect(screen.queryByRole("alert")).toBeNull();
 });

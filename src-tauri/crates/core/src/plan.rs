@@ -5,12 +5,13 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::error::CoreError;
-use crate::guard::{self, DirectoryStatus};
+use crate::guard::{self, DirectoryStatus, Policy};
 use crate::hash_cache::HashCache;
 use crate::history::Task;
 use crate::job::Job;
@@ -28,6 +29,16 @@ pub struct Plan {
     pub id: String,
     pub created_ms: i64,
     pub directories: Vec<DirectoryPlan>,
+    /// 함께 정리하는 디렉터리 가운데 한쪽이 다른 쪽을 포함하는 쌍. (FR-0006-06)
+    pub overlaps: Vec<Overlap>,
+}
+
+/// `outer`가 하위 폴더까지 다루는데 `inner`가 그 안에 있다. 같은 파일이 두 계획에 들어간다.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Overlap {
+    pub outer: String,
+    pub inner: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -40,6 +51,8 @@ pub struct DirectoryPlan {
     pub skipped: Option<SkipDirectory>,
     /// 미리보기에서 디렉터리 단위로 제외할 수 있다.
     pub included: bool,
+    /// 이번 실행에서만 끈 작업. 프리셋은 바뀌지 않는다. (FR-0006-05/11)
+    pub excluded_tasks: Vec<Task>,
     pub dedupe: Option<DedupePlan>,
     pub versions: Option<VersionPlan>,
     pub classify: Option<ClassifyPlan>,
@@ -58,6 +71,45 @@ struct Context {
     classify: Option<ClassifySettings>,
     /// 분류 중 만난 같은 내용의 파일을 처리하는 방식. 프리셋의 중복 제거 설정을 따른다.
     duplicates: Option<Removal>,
+    /// 사용자가 버전 그룹에 한 편집. 그룹 ID로 찾는다. 계획을 다시 계산해도 남는다.
+    version_edits: HashMap<String, VersionEdit>,
+    /// 사용자가 분류 항목에 한 편집. 파일 경로로 찾는다. 항목이 계획에서 빠졌다가
+    /// 다시 들어와도 남는다.
+    overrides: HashMap<PathBuf, Override>,
+}
+
+/// 사용자가 버전 그룹에 한 편집과, 그때 그룹에 있던 파일.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct VersionEdit {
+    included: Option<bool>,
+    keep: Option<Vec<PathBuf>>,
+    members: Vec<PathBuf>,
+}
+
+impl VersionEdit {
+    /// 다시 계산한 그룹에 편집을 입힌다.
+    ///
+    /// 그룹의 파일 구성이 편집할 때와 같으면 그대로 적용한다. 달라졌으면 사용자가 보지
+    /// 못한 구성이므로 파일을 덜 치우는 쪽으로만 적용한다: 제외는 유지하고, 남기기로 한
+    /// 파일은 기본으로 남는 파일에 더한다. 포함하겠다는 결정은 적용하지 않는다.
+    fn apply(&self, group: &mut VersionGroup) {
+        let members: Vec<PathBuf> = group.files.iter().map(|f| f.entry.path.clone()).collect();
+        let unchanged = members == self.members;
+        match self.included {
+            Some(false) => group.included = false,
+            Some(true) if unchanged => group.included = true,
+            _ => {}
+        }
+        if let Some(keep) = &self.keep {
+            let kept: Vec<PathBuf> = members
+                .into_iter()
+                .filter(|path| keep.contains(path) || (!unchanged && group.keep.contains(path)))
+                .collect();
+            if !kept.is_empty() {
+                group.keep = kept;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -110,6 +162,12 @@ pub enum PlanEdit {
         group_id: String,
         keep: Vec<PathBuf>,
     },
+    /// 작업 하나를 통째로 제외하거나 다시 포함한다. (FR-0006-11)
+    Task {
+        directory_id: String,
+        task: Task,
+        included: bool,
+    },
     /// 분류 항목 하나를 제외하거나 다시 포함한다. (FR-0005-26)
     Move {
         directory_id: String,
@@ -131,18 +189,57 @@ pub struct Target {
 }
 
 /// 디렉터리들을 스캔해 계획을 만든다. 파일을 변경하지 않는다.
+///
+/// 디렉터리들은 동시에 스캔한다. (NFR-0006-01) 결과의 순서는 `targets`의 순서다.
 pub fn create(targets: &[Target], cache: &HashCache, job: &Job) -> Result<Plan, CoreError> {
-    let mut directories = Vec::new();
-    for target in targets {
-        job.check()?;
-        directories.push(plan_directory(target, cache, job)?);
-    }
+    let directories = targets
+        .par_iter()
+        .map(|target| {
+            job.check()?;
+            match plan_directory(target, cache, job) {
+                Err(CoreError::Cancelled) => Err(CoreError::Cancelled),
+                // 스캔하다 읽지 못하게 된 디렉터리 하나가 나머지를 막지 않게 한다. (FR-0006-22)
+                Err(_) => Ok(DirectoryPlan::skipped(
+                    &target.directory,
+                    SkipDirectory::Unavailable,
+                )),
+                planned => planned,
+            }
+        })
+        .collect::<Result<Vec<_>, _>>();
     cache.save();
+    let directories = directories?;
     Ok(Plan {
         id: Uuid::new_v4().to_string(),
         created_ms: scan::now_ms(),
+        overlaps: overlaps(targets, &directories),
         directories,
     })
+}
+
+/// 실행 대상 디렉터리들 사이의 포함 관계. 바깥쪽이 하위 폴더를 다루지 않으면 겹치지 않는다.
+fn overlaps(targets: &[Target], plans: &[DirectoryPlan]) -> Vec<Overlap> {
+    let policy = Policy::for_current_os();
+    let runnable: Vec<&Directory> = targets
+        .iter()
+        .zip(plans)
+        .filter(|(_, plan)| plan.skipped.is_none())
+        .map(|(target, _)| &target.directory)
+        .collect();
+    let mut found = Vec::new();
+    for outer in runnable.iter().filter(|d| d.include_subdirs) {
+        let outer_key = policy.key(&outer.path);
+        for inner in &runnable {
+            let inner_key = policy.key(&inner.path);
+            if inner_key.len() > outer_key.len() && inner_key.starts_with(&outer_key) {
+                found.push(Overlap {
+                    outer: outer.id.clone(),
+                    inner: inner.id.clone(),
+                });
+            }
+        }
+    }
+    found
 }
 
 fn plan_directory(
@@ -151,22 +248,8 @@ fn plan_directory(
     job: &Job,
 ) -> Result<DirectoryPlan, CoreError> {
     let directory = &target.directory;
-    let mut plan = DirectoryPlan {
-        directory_id: directory.id.clone(),
-        alias: directory.alias.clone(),
-        path: directory.path.clone(),
-        skipped: None,
-        included: true,
-        dedupe: None,
-        versions: None,
-        classify: None,
-        context: None,
-    };
-    let skip = |mut plan: DirectoryPlan, reason| {
-        plan.skipped = Some(reason);
-        plan.included = false;
-        Ok(plan)
-    };
+    let mut plan = DirectoryPlan::blank(directory);
+    let skip = |_: DirectoryPlan, reason| Ok(DirectoryPlan::skipped(directory, reason));
     let Some(preset) = &target.preset else {
         return skip(plan, SkipDirectory::NoPreset);
     };
@@ -218,6 +301,8 @@ fn plan_directory(
         versions: preset.versions.clone(),
         classify: preset.classify.clone(),
         duplicates: preset.dedupe.as_ref().map(|dedupe| dedupe.removal.clone()),
+        version_edits: HashMap::new(),
+        overrides: HashMap::new(),
     });
     plan.plan_versions();
     plan.plan_classify(job)?;
@@ -225,10 +310,65 @@ fn plan_directory(
 }
 
 impl DirectoryPlan {
+    fn blank(directory: &Directory) -> Self {
+        Self {
+            directory_id: directory.id.clone(),
+            alias: directory.alias.clone(),
+            path: directory.path.clone(),
+            skipped: None,
+            included: true,
+            excluded_tasks: Vec::new(),
+            dedupe: None,
+            versions: None,
+            classify: None,
+            context: None,
+        }
+    }
+
+    fn skipped(directory: &Directory, reason: SkipDirectory) -> Self {
+        Self {
+            skipped: Some(reason),
+            included: false,
+            ..Self::blank(directory)
+        }
+    }
+
+    /// 이번 실행에서 이 작업을 수행하는가.
+    pub fn runs(&self, task: Task) -> bool {
+        !self.excluded_tasks.contains(&task)
+    }
+
+    /// 실행할 중복 그룹과 그 처리 방식.
+    pub fn duplicate_groups(&self) -> impl Iterator<Item = (&Removal, &DuplicateGroup)> {
+        self.dedupe
+            .iter()
+            .filter(|_| self.runs(Task::Dedupe))
+            .flat_map(|plan| plan.groups.iter().map(move |group| (&plan.removal, group)))
+            .filter(|(_, group)| group.included)
+    }
+
+    /// 실행할 버전 그룹과 그 처리 방식.
+    pub fn version_groups(&self) -> impl Iterator<Item = (&Removal, &VersionGroup)> {
+        self.versions
+            .iter()
+            .filter(|_| self.runs(Task::Versions))
+            .flat_map(|plan| plan.groups.iter().map(move |group| (&plan.removal, group)))
+            .filter(|(_, group)| group.included)
+    }
+
+    /// 실행할 분류 항목.
+    pub fn moves(&self) -> impl Iterator<Item = (&ClassifyPlan, &ClassifyMove)> {
+        self.classify
+            .iter()
+            .filter(|_| self.runs(Task::Classify))
+            .flat_map(|plan| plan.moves.iter().map(move |item| (plan, item)))
+            .filter(|(_, item)| item.is_active())
+    }
+
     /// 파일 최신화 계획을 (다시) 만든다. 중복 제거가 제거하기로 한 파일은 이미 없는 것으로
     /// 보고 뺀다. (FR-0006-04, PRD-0004 Q3: 중복 제거 먼저 → 파일 최신화)
     ///
-    /// 다시 만들 때, 파일 구성이 그대로인 그룹은 사용자가 한 편집을 유지한다.
+    /// 다시 만들 때 사용자가 한 편집을 다시 입힌다. ([`VersionEdit::apply`])
     fn plan_versions(&mut self) {
         let Some(context) = &self.context else {
             return;
@@ -237,10 +377,8 @@ impl DirectoryPlan {
             return;
         };
         let removed: HashSet<&Path> = self
-            .dedupe
-            .iter()
-            .flat_map(|dedupe| dedupe.groups.iter().filter(|g| g.included))
-            .flat_map(|group| group.removals())
+            .duplicate_groups()
+            .flat_map(|(_, group)| group.removals())
             .map(|file| file.path.as_path())
             .collect();
         let remaining = context
@@ -249,20 +387,9 @@ impl DirectoryPlan {
             .filter(|file| !removed.contains(file.path.as_path()));
         let mut groups = versions::find(remaining, settings);
 
-        let previous = self.versions.take().map(|v| v.groups).unwrap_or_default();
-        let paths = |g: &VersionGroup| {
-            g.files
-                .iter()
-                .map(|f| f.entry.path.clone())
-                .collect::<Vec<_>>()
-        };
         for group in &mut groups {
-            if let Some(old) = previous
-                .iter()
-                .find(|old| old.id == group.id && paths(old) == paths(group))
-            {
-                group.included = old.included;
-                group.keep = old.keep.clone();
+            if let Some(edit) = context.version_edits.get(&group.id) {
+                edit.apply(group);
             }
         }
         self.versions = Some(VersionPlan {
@@ -280,6 +407,7 @@ impl DirectoryPlan {
     /// (FR-0006-04: 중복 제거 → 파일 최신화 → 자동 분류)
     ///
     /// 다시 만들 때, 사용자가 제외했거나 대상 폴더를 바꾼 항목은 그대로 유지한다.
+    /// 그 파일이 앞 작업의 대상이 되어 계획에서 빠졌다가 돌아와도 마찬가지다.
     fn plan_classify(&mut self, job: &Job) -> Result<(), CoreError> {
         let Some(context) = self.context.take() else {
             return Ok(());
@@ -306,16 +434,12 @@ impl DirectoryPlan {
             return Ok(None);
         };
         let duplicates = self
-            .dedupe
-            .iter()
-            .flat_map(|plan| plan.groups.iter().filter(|g| g.included))
-            .flat_map(|group| group.removals())
+            .duplicate_groups()
+            .flat_map(|(_, group)| group.removals())
             .map(|file| file.path.as_path());
         let versions = self
-            .versions
-            .iter()
-            .flat_map(|plan| plan.groups.iter().filter(|g| g.included))
-            .flat_map(|group| {
+            .version_groups()
+            .flat_map(|(_, group)| {
                 // 이름이 바뀔 최신본은 실행 시점에 경로가 달라지므로 이번에는 분류하지 않는다.
                 let renamed = group.rename().map(|(file, _)| file);
                 group.removals().chain(renamed)
@@ -327,25 +451,18 @@ impl DirectoryPlan {
             .iter()
             .filter(|file| !handled.contains(file.path.as_path()));
 
-        let overrides: HashMap<PathBuf, Override> = self
-            .classify
-            .iter()
-            .flat_map(|plan| &plan.moves)
-            .map(|item| {
-                let edit = Override {
-                    included: Some(item.included),
-                    folder: item.custom_folder.then(|| item.folder.clone()),
-                };
-                (item.file.path.clone(), edit)
-            })
-            .collect();
+        // 이번 실행에서 중복 제거를 껐으면 분류도 내용이 같다는 이유로 파일을 치우지 않는다.
+        let duplicates = context
+            .duplicates
+            .as_ref()
+            .filter(|_| self.runs(Task::Dedupe));
         classify::plan(
             remaining,
             &context.root,
             settings,
-            context.duplicates.as_ref(),
+            duplicates,
             Carried {
-                overrides,
+                overrides: context.overrides.clone(),
                 compared,
             },
             context.now_ms,
@@ -398,7 +515,10 @@ impl Plan {
                 let directory = self.directory_mut(&directory_id)?;
                 match task {
                     Task::Dedupe => directory.duplicate_mut(&group_id)?.included = included,
-                    Task::Versions => directory.version_mut(&group_id)?.included = included,
+                    Task::Versions => {
+                        directory.version_mut(&group_id)?.included = included;
+                        directory.remember_version(&group_id)?.included = Some(included);
+                    }
                     Task::Classify => return Err(CoreError::InvalidEdit),
                 }
                 if task == Task::Dedupe {
@@ -424,10 +544,40 @@ impl Plan {
                         let group = directory.version_mut(&group_id)?;
                         let members = group.files.iter().map(|f| &f.entry.path);
                         group.keep = checked_keep(members, keep)?;
+                        let kept = group.keep.clone();
+                        directory.remember_version(&group_id)?.keep = Some(kept);
                     }
                     Task::Classify => return Err(CoreError::InvalidEdit),
                 }
                 directory.plan_classify(&Job::silent())?;
+            }
+            PlanEdit::Task {
+                directory_id,
+                task,
+                included,
+            } => {
+                let directory = self.directory_mut(&directory_id)?;
+                let planned = match task {
+                    Task::Dedupe => directory.dedupe.is_some(),
+                    Task::Versions => directory.versions.is_some(),
+                    Task::Classify => directory.classify.is_some(),
+                };
+                if !planned {
+                    return Err(CoreError::InvalidEdit);
+                }
+                directory
+                    .excluded_tasks
+                    .retain(|excluded| *excluded != task);
+                if !included {
+                    directory.excluded_tasks.push(task);
+                }
+                // 앞 작업을 끄면 그 작업이 치우려던 파일이 뒤 작업의 대상으로 돌아온다.
+                if task == Task::Dedupe {
+                    directory.plan_versions();
+                }
+                if task != Task::Classify {
+                    directory.plan_classify(&Job::silent())?;
+                }
             }
             PlanEdit::Move {
                 directory_id,
@@ -436,6 +586,7 @@ impl Plan {
             } => {
                 let directory = self.directory_mut(&directory_id)?;
                 directory.move_mut(&move_id)?.included = included;
+                directory.remember_move(&move_id)?.included = Some(included);
                 directory.resolve_classify()?;
             }
             PlanEdit::Target {
@@ -447,8 +598,9 @@ impl Plan {
                 let folder = classify::clean_folder(&folder).ok_or(CoreError::InvalidEdit)?;
                 let directory = self.directory_mut(&directory_id)?;
                 let item = directory.move_mut(&move_id)?;
-                item.folder = folder;
+                item.folder = folder.clone();
                 item.custom_folder = true;
+                directory.remember_move(&move_id)?.folder = Some(folder);
                 directory.resolve_classify()?;
             }
         }
@@ -476,6 +628,30 @@ impl DirectoryPlan {
             .as_mut()
             .and_then(|plan| plan.moves.iter_mut().find(|m| m.id == move_id))
             .ok_or(CoreError::InvalidEdit)
+    }
+
+    /// 버전 그룹에 대한 사용자의 편집을 적어 둘 자리. 지금의 파일 구성을 함께 적는다.
+    fn remember_version(&mut self, group_id: &str) -> Result<&mut VersionEdit, CoreError> {
+        let members = self
+            .version_mut(group_id)?
+            .files
+            .iter()
+            .map(|f| f.entry.path.clone())
+            .collect();
+        let context = self.context.as_mut().ok_or(CoreError::InvalidEdit)?;
+        let edit = context
+            .version_edits
+            .entry(group_id.to_string())
+            .or_default();
+        edit.members = members;
+        Ok(edit)
+    }
+
+    /// 분류 항목에 대한 사용자의 편집을 적어 둘 자리.
+    fn remember_move(&mut self, move_id: &str) -> Result<&mut Override, CoreError> {
+        let path = self.move_mut(move_id)?.file.path.clone();
+        let context = self.context.as_mut().ok_or(CoreError::InvalidEdit)?;
+        Ok(context.overrides.entry(path).or_default())
     }
 
     /// 분류 항목이 바뀐 뒤 이름 충돌과 새 폴더 목록을 다시 계산한다.
@@ -1047,5 +1223,266 @@ mod tests {
             included: false,
         };
         assert_eq!(plan.apply(unknown), Err(CoreError::InvalidEdit));
+    }
+
+    fn turn(plan: &mut Plan, task: Task, included: bool) -> Result<(), CoreError> {
+        plan.apply(PlanEdit::Task {
+            directory_id: "d1".into(),
+            task,
+            included,
+        })
+    }
+
+    #[test]
+    fn turning_a_task_off_gives_its_files_back_to_the_later_tasks() {
+        let temp = TempDir::new().unwrap();
+        // 내용이 같고 수정 시각이 하루 차이 나는 두 파일. 시각을 고정해야 버전 판단이 일정하다.
+        for (name, day) in [("x.pdf", 1), ("x (1).pdf", 2)] {
+            let path = temp.path().join(name);
+            fs::write(&path, "same").unwrap();
+            let modified = std::time::UNIX_EPOCH
+                + std::time::Duration::from_millis(versions::tests::at(10, day) as u64);
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(modified).unwrap();
+        }
+        write(temp.path(), "보고서_v1.pdf", 11, 1);
+        write(temp.path(), "보고서_v2.pdf", 11, 2);
+        let mut preset = preset::built_ins().remove(0);
+        preset.versions = versions_preset().versions;
+        let mut plan = make(target(temp.path(), Some(preset)));
+        let names = |plan: &Plan| -> Vec<String> {
+            let mut names: Vec<String> = plan.directories[0]
+                .moves()
+                .map(|(_, item)| item.file.name.clone())
+                .collect();
+            names.sort();
+            names
+        };
+
+        turn(&mut plan, Task::Dedupe, false).unwrap();
+        assert_eq!(plan.directories[0].duplicate_groups().count(), 0);
+        // 중복 제거를 끄면 두 파일이 버전 그룹이 된다. x.pdf 는 구버전으로 보관되고
+        // x (1).pdf 가 분류 대상이 된다.
+        assert_eq!(names(&plan), ["x (1).pdf", "보고서_v2.pdf"]);
+
+        turn(&mut plan, Task::Versions, false).unwrap();
+        assert_eq!(
+            names(&plan),
+            ["x (1).pdf", "x.pdf", "보고서_v1.pdf", "보고서_v2.pdf"]
+        );
+
+        turn(&mut plan, Task::Classify, false).unwrap();
+        assert_eq!(names(&plan), [] as [&str; 0]);
+        assert_eq!(crate::execute::count_changes(&plan), 0);
+
+        // 다시 켜면 처음 계획으로 돌아온다.
+        for task in [Task::Dedupe, Task::Versions, Task::Classify] {
+            turn(&mut plan, task, true).unwrap();
+        }
+        assert_eq!(names(&plan), ["x.pdf", "보고서_v2.pdf"]);
+        assert!(plan.directories[0].excluded_tasks.is_empty());
+    }
+
+    #[test]
+    fn a_task_the_preset_does_not_have_cannot_be_toggled() {
+        let temp = duplicated();
+        let mut plan = make(target(temp.path(), Some(downloads_preset())));
+
+        assert_eq!(
+            turn(&mut plan, Task::Classify, false),
+            Err(CoreError::InvalidEdit)
+        );
+    }
+
+    fn named(id: &str, root: &std::path::Path, include_subdirs: bool) -> Target {
+        let mut made = target(root, Some(downloads_preset()));
+        made.directory.id = id.into();
+        made.directory.include_subdirs = include_subdirs;
+        made
+    }
+
+    #[test]
+    fn directories_are_planned_in_the_order_given() {
+        let temps: Vec<TempDir> = (0..6).map(|_| duplicated()).collect();
+        let targets: Vec<Target> = temps
+            .iter()
+            .enumerate()
+            .map(|(index, temp)| named(&format!("d{index}"), temp.path(), true))
+            .collect();
+
+        let plan = create(&targets, &HashCache::in_memory(), &Job::silent()).unwrap();
+
+        let ids: Vec<&str> = plan
+            .directories
+            .iter()
+            .map(|d| d.directory_id.as_str())
+            .collect();
+        assert_eq!(ids, ["d0", "d1", "d2", "d3", "d4", "d5"]);
+        assert!(plan.directories.iter().all(|d| d.dedupe.is_some()));
+        assert!(plan.overlaps.is_empty());
+    }
+
+    #[test]
+    fn a_directory_inside_another_selected_directory_is_reported() {
+        let temp = duplicated();
+        let inner = temp.path().join("inner");
+        fs::create_dir(&inner).unwrap();
+        let other = duplicated();
+        let plan_for = |outer_subdirs| {
+            let targets = [
+                named("outer", temp.path(), outer_subdirs),
+                named("inner", &inner, true),
+                named("other", other.path(), true),
+            ];
+            create(&targets, &HashCache::in_memory(), &Job::silent()).unwrap()
+        };
+
+        assert_eq!(
+            plan_for(true).overlaps,
+            [Overlap {
+                outer: "outer".into(),
+                inner: "inner".into()
+            }]
+        );
+        // 바깥쪽이 하위 폴더를 다루지 않으면 같은 파일을 두 번 다루지 않는다.
+        assert!(plan_for(false).overlaps.is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_scan_makes_no_plan() {
+        let temp = duplicated();
+        let job = Job::silent();
+        job.cancel();
+
+        let result = create(
+            &[target(temp.path(), Some(downloads_preset()))],
+            &HashCache::in_memory(),
+            &job,
+        );
+
+        assert_eq!(result.unwrap_err(), CoreError::Cancelled);
+    }
+
+    /// 내용과 수정 시각을 정해 파일을 만든다.
+    fn write_content(root: &std::path::Path, name: &str, content: &str, day: u32) {
+        let path = root.join(name);
+        fs::write(&path, content).unwrap();
+        let modified = std::time::UNIX_EPOCH
+            + std::time::Duration::from_millis(versions::tests::at(10, day) as u64);
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(modified).unwrap();
+    }
+
+    /// 보고서.pdf 와 보고서 (1).pdf 는 내용이 같고, 보고서 (2).pdf 는 더 새로운 버전이다.
+    fn copies_and_a_newer_version() -> (TempDir, Plan) {
+        let temp = TempDir::new().unwrap();
+        write_content(temp.path(), "보고서.pdf", "same", 1);
+        write_content(temp.path(), "보고서 (1).pdf", "same", 2);
+        write_content(temp.path(), "보고서 (2).pdf", "newer", 3);
+        let mut preset = downloads_preset();
+        preset.versions = versions_preset().versions;
+        let plan = make(target(temp.path(), Some(preset)));
+        (temp, plan)
+    }
+
+    #[test]
+    fn an_excluded_version_group_stays_excluded_when_dedupe_is_toggled() {
+        let (_temp, mut plan) = copies_and_a_newer_version();
+        let group_id = version_groups(&plan)[0].id.clone();
+        assert_eq!(version_groups(&plan)[0].files.len(), 2);
+        plan.apply(PlanEdit::Group {
+            directory_id: "d1".into(),
+            task: Task::Versions,
+            group_id,
+            included: false,
+        })
+        .unwrap();
+
+        // 중복 제거를 끄면 그룹의 파일이 셋이 되고, 다시 켜면 둘로 돌아온다.
+        turn(&mut plan, Task::Dedupe, false).unwrap();
+        assert_eq!(version_groups(&plan)[0].files.len(), 3);
+        assert!(!version_groups(&plan)[0].included);
+        turn(&mut plan, Task::Dedupe, true).unwrap();
+
+        assert_eq!(version_groups(&plan)[0].files.len(), 2);
+        assert!(!version_groups(&plan)[0].included);
+        assert_eq!(plan.directories[0].version_groups().count(), 0);
+    }
+
+    #[test]
+    fn a_file_the_user_chose_to_keep_stays_kept_when_the_group_changes() {
+        let (temp, mut plan) = copies_and_a_newer_version();
+        let group_id = version_groups(&plan)[0].id.clone();
+        let both = vec![
+            temp.path().join("보고서.pdf"),
+            temp.path().join("보고서 (2).pdf"),
+        ];
+        plan.apply(PlanEdit::Keep {
+            directory_id: "d1".into(),
+            task: Task::Versions,
+            group_id,
+            keep: both.clone(),
+        })
+        .unwrap();
+
+        turn(&mut plan, Task::Dedupe, false).unwrap();
+        // 구성이 달라진 그룹에서도 남기기로 한 파일은 치우지 않는다.
+        let kept = &version_groups(&plan)[0].keep;
+        assert!(both.iter().all(|path| kept.contains(path)), "{kept:?}");
+
+        turn(&mut plan, Task::Dedupe, true).unwrap();
+        assert_eq!(version_names(&version_groups(&plan)[0]).len(), 2);
+        assert_eq!(version_groups(&plan)[0].keep.len(), 2);
+        assert_eq!(crate::execute::count_changes(&plan), 1, "only the copy");
+    }
+
+    #[test]
+    fn an_excluded_move_stays_excluded_after_leaving_and_rejoining_the_plan() {
+        let temp = TempDir::new().unwrap();
+        write(temp.path(), "보고서_v1.pdf", 11, 1);
+        write(temp.path(), "보고서_v2.pdf", 11, 2);
+        let mut preset = classify_preset();
+        preset.versions = versions_preset().versions;
+        let mut plan = make(target(temp.path(), Some(preset)));
+        let included =
+            |plan: &Plan, name: &str| moves(plan).into_iter().find(|m| m.0 == name).map(|m| m.2);
+
+        // 최신화를 꺼야 구버전이 분류 대상이 된다. 그 항목을 제외한다.
+        turn(&mut plan, Task::Versions, false).unwrap();
+        plan.apply(PlanEdit::Move {
+            directory_id: "d1".into(),
+            move_id: move_id(&plan, "보고서_v1.pdf"),
+            included: false,
+        })
+        .unwrap();
+        turn(&mut plan, Task::Versions, true).unwrap();
+        assert_eq!(included(&plan, "보고서_v1.pdf"), None);
+
+        turn(&mut plan, Task::Versions, false).unwrap();
+        assert_eq!(included(&plan, "보고서_v1.pdf"), Some(false));
+    }
+
+    #[test]
+    fn classify_removes_no_duplicates_while_dedupe_is_switched_off() {
+        let temp = TempDir::new().unwrap();
+        fs::create_dir(temp.path().join("문서")).unwrap();
+        fs::write(temp.path().join("문서/a.pdf"), "same").unwrap();
+        fs::write(temp.path().join("a.pdf"), "same").unwrap();
+        fs::write(temp.path().join("b.pdf"), "twin").unwrap();
+        fs::write(temp.path().join("b (1).pdf"), "twin").unwrap();
+        let mut made = target(temp.path(), Some(preset::built_ins().remove(0)));
+        made.directory.include_subdirs = false;
+        let mut plan = make(made);
+        let conflict = |plan: &Plan| {
+            let classify = plan.directories[0].classify.as_ref().unwrap();
+            let item = classify.moves.iter().find(|m| m.file.name == "a.pdf");
+            (item.unwrap().conflict, classify.duplicates.is_some())
+        };
+        assert_eq!(conflict(&plan), (Some(classify::Conflict::Duplicate), true));
+
+        turn(&mut plan, Task::Dedupe, false).unwrap();
+
+        // 같은 이름이 있으니 일반 충돌로 다룬다. 내용이 같다는 이유로 치우지 않는다.
+        assert_eq!(conflict(&plan), (Some(classify::Conflict::Renamed), false));
     }
 }

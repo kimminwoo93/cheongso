@@ -16,7 +16,7 @@ use crate::history::{
 use crate::job::{Job, Progress, Stage};
 use crate::model::Removal;
 use crate::name;
-use crate::plan::{DirectoryPlan, Plan};
+use crate::plan::{DirectoryPlan, Plan, SkipDirectory};
 use crate::scan::FileEntry;
 use crate::tasks::classify::{self, ClassifyMove};
 
@@ -39,6 +39,16 @@ pub struct RunReport {
     pub run: Run,
     /// 건너뛰었거나 실패한 항목.
     pub problems: Vec<JournalEntry>,
+    /// 처리하지 못하고 건너뛴 디렉터리와 사유. (FR-0006-02)
+    pub skipped: Vec<SkippedDirectory>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedDirectory {
+    pub directory_id: String,
+    pub alias: String,
+    pub reason: SkipDirectory,
 }
 
 /// 계획에서 실행 대상인 디렉터리.
@@ -53,20 +63,13 @@ pub fn count_changes(plan: &Plan) -> u64 {
     active(plan)
         .map(|directory| {
             let duplicates = directory
-                .dedupe
-                .iter()
-                .flat_map(|plan| plan.groups.iter().filter(|g| g.included))
-                .map(|group| group.removals().count());
+                .duplicate_groups()
+                .map(|(_, group)| group.removals().count());
             let versions = directory
-                .versions
-                .iter()
-                .flat_map(|plan| plan.groups.iter().filter(|g| g.included))
-                .map(|group| group.removals().count() + usize::from(group.rename().is_some()));
-            let moves = directory
-                .classify
-                .iter()
-                .map(|plan| plan.moves.iter().filter(|m| m.is_active()).count());
-            duplicates.chain(versions).chain(moves).sum::<usize>() as u64
+                .version_groups()
+                .map(|(_, group)| group.removals().count() + usize::from(group.rename().is_some()));
+            let moves = directory.moves().count();
+            (duplicates.chain(versions).sum::<usize>() + moves) as u64
         })
         .sum()
 }
@@ -83,6 +86,18 @@ pub fn run(
             alias: d.alias.clone(),
             path: d.path.clone(),
             summary: RunSummary::default(),
+            tasks: Vec::new(),
+        })
+        .collect();
+    let skipped = plan
+        .directories
+        .iter()
+        .filter_map(|d| {
+            Some(SkippedDirectory {
+                directory_id: d.directory_id.clone(),
+                alias: d.alias.clone(),
+                reason: d.skipped?,
+            })
         })
         .collect();
     let mut writer = history.begin(directories)?;
@@ -94,6 +109,7 @@ pub fn run(
     Ok(RunReport {
         run: finished?,
         problems,
+        skipped,
     })
 }
 
@@ -145,12 +161,7 @@ fn apply(
         total: count_changes(plan),
     };
     for directory in active(plan) {
-        for (removal, group) in directory
-            .dedupe
-            .iter()
-            .flat_map(|plan| plan.groups.iter().map(move |g| (&plan.removal, g)))
-            .filter(|(_, group)| group.included)
-        {
+        for (removal, group) in directory.duplicate_groups() {
             // 남기기로 한 파일이 하나도 온전하지 않으면 이 그룹에서는 아무것도 제거하지 않는다.
             let keep_intact = group
                 .files
@@ -164,12 +175,7 @@ fn apply(
             }
         }
 
-        for (removal, group) in directory
-            .versions
-            .iter()
-            .flat_map(|plan| plan.groups.iter().map(move |g| (&plan.removal, g)))
-            .filter(|(_, group)| group.included)
-        {
+        for (removal, group) in directory.version_groups() {
             // 최신본이 사라졌거나 바뀌었으면 구버전을 치우지 않는다.
             let keep_intact = group
                 .files
@@ -195,12 +201,7 @@ fn apply(
             }
         }
 
-        for (plan, item) in directory
-            .classify
-            .iter()
-            .flat_map(|plan| plan.moves.iter().map(move |m| (plan, m)))
-            .filter(|(_, item)| item.is_active())
-        {
+        for (plan, item) in directory.moves() {
             let stopped = match (&item.duplicate_of, &plan.duplicates) {
                 // 대상 폴더에 내용이 같은 파일이 있다. 옮기지 않고 중복으로 치운다. (FR-0005-24)
                 // 대상 폴더가 링크로 바뀌었으면 그 너머의 파일을 근거로 치우지 않는다.
@@ -255,6 +256,7 @@ impl Runner<'_, '_> {
         }
         self.job.report(
             Progress::new(Stage::Execute, &directory.alias)
+                .task(task)
                 .count(self.done, self.total)
                 .current(&file.name),
         );
@@ -344,6 +346,7 @@ impl Runner<'_, '_> {
         let file = &item.file;
         self.job.report(
             Progress::new(Stage::Execute, &directory.alias)
+                .task(Task::Classify)
                 .count(self.done, self.total)
                 .current(&file.name),
         );
@@ -949,6 +952,7 @@ mod tests {
             id: "p".into(),
             created_ms: 0,
             directories: Vec::new(),
+            overlaps: Vec::new(),
         };
         let ids: Vec<String> = (0..102).map(|_| sandbox.run(&empty).run.id).collect();
         let history_dir = sandbox.temp.path().join("history");
@@ -1498,5 +1502,217 @@ mod tests {
         assert!(sandbox.exists("a.pdf"));
         assert!(sandbox.trash.trashed.lock().unwrap().is_empty());
         assert_eq!(summary(&report).failed, 1);
+    }
+
+    /// 디렉터리 세 개: 중복이 있는 `dir`(d1), 버전이 있는 `work`(d2), 사라진 경로(d3).
+    fn batch(sandbox: &Sandbox) -> Plan {
+        let work = sandbox.root.with_file_name("work");
+        fs::create_dir_all(&work).unwrap();
+        write_at(&work, "a_v1.txt", 11, 12);
+        write_at(&work, "a_v2.txt", 11, 20);
+        let mut dedupe = preset::built_ins().remove(0);
+        dedupe.classify = None;
+        let versions = preset::built_ins().remove(1);
+        let target = |id: &str, path: PathBuf, preset: &Preset| Target {
+            directory: Directory {
+                id: id.into(),
+                path,
+                alias: id.into(),
+                preset_id: Some(preset.id.clone()),
+                include_subdirs: true,
+            },
+            preset: Some(preset.clone()),
+        };
+        let targets = [
+            target("d1", sandbox.root.clone(), &dedupe),
+            target("d2", work, &versions),
+            target("d3", sandbox.root.with_file_name("gone"), &dedupe),
+        ];
+        plan::create(&targets, &HashCache::in_memory(), &Job::silent()).unwrap()
+    }
+
+    #[test]
+    fn a_batch_handles_each_directory_with_its_own_preset() {
+        let sandbox = Sandbox::new();
+        let plan = batch(&sandbox);
+
+        let report = sandbox.run(&plan);
+
+        // d1은 중복 제거, d2는 파일 최신화. 사라진 d3는 사유와 함께 건너뛴다. (FR-0006-02)
+        assert_eq!(sandbox.files(), ["a.txt", "unique.txt"]);
+        let work = sandbox.root.with_file_name("work");
+        assert!(work.join("_이전 버전/a_v1_20261112.txt").exists());
+        assert!(work.join("a_v2.txt").exists());
+        assert_eq!(
+            report.skipped,
+            [SkippedDirectory {
+                directory_id: "d3".into(),
+                alias: "d3".into(),
+                reason: SkipDirectory::Unavailable,
+            }]
+        );
+        let per_task: Vec<(&str, Task, u64)> = report
+            .run
+            .directories
+            .iter()
+            .flat_map(|d| {
+                d.tasks
+                    .iter()
+                    .map(|t| (d.directory_id.as_str(), t.task, t.summary.done))
+            })
+            .collect();
+        assert_eq!(
+            per_task,
+            [("d1", Task::Dedupe, 2), ("d2", Task::Versions, 1)]
+        );
+    }
+
+    #[test]
+    fn the_report_counts_match_the_journal() {
+        let mut sandbox = Sandbox::new();
+        sandbox.trash.fail_on = Some("b.txt");
+        let plan = batch(&sandbox);
+
+        let report = sandbox.run(&plan);
+
+        let entries = sandbox.history.entries(&report.run.id).unwrap();
+        let changes = entries
+            .iter()
+            .filter(|e| !matches!(e.action, Action::CreateDir { .. }));
+        let done = changes
+            .clone()
+            .filter(|e| e.result == Outcome::Done)
+            .count() as u64;
+        let failed = changes.filter(|e| e.result != Outcome::Done).count() as u64;
+        let total = |pick: fn(&RunSummary) -> u64| -> u64 {
+            report
+                .run
+                .directories
+                .iter()
+                .map(|d| pick(&d.summary))
+                .sum()
+        };
+        assert_eq!((done, failed), (2, 1));
+        assert_eq!(total(|s| s.done), done);
+        assert_eq!(total(|s| s.failed), failed);
+        assert_eq!(report.problems.len() as u64, failed);
+        for directory in &report.run.directories {
+            let by_task: u64 = directory.tasks.iter().map(|t| t.summary.done).sum();
+            assert_eq!(by_task, directory.summary.done);
+        }
+    }
+
+    #[test]
+    fn a_batch_can_be_undone_one_directory_at_a_time() {
+        let sandbox = Sandbox::new();
+        let work = sandbox.root.with_file_name("work");
+        let mut plan = batch(&sandbox);
+        plan.directories[0].dedupe.as_mut().unwrap().removal = archive();
+        let report = sandbox.run(&plan);
+        assert!(sandbox.exists("_중복/b.txt"));
+
+        let job = Job::silent();
+        let undone = sandbox
+            .history
+            .undo(&report.run.id, Some("d2"), &job)
+            .unwrap();
+
+        // d2만 되돌아오고 d1의 변경은 그대로다. (FR-0006-24)
+        assert_eq!(undone.restored, 1);
+        assert!(work.join("a_v1.txt").exists());
+        assert!(!work.join("_이전 버전").exists());
+        assert!(sandbox.exists("_중복/b.txt"));
+
+        sandbox.history.undo(&report.run.id, None, &job).unwrap();
+        assert_eq!(
+            sandbox.files(),
+            ["a.txt", "b.txt", "sub/c.txt", "unique.txt"]
+        );
+    }
+
+    #[test]
+    fn an_excluded_directory_or_task_is_left_untouched() {
+        let sandbox = Sandbox::new();
+        let work = sandbox.root.with_file_name("work");
+        let mut plan = batch(&sandbox);
+        plan.apply(PlanEdit::Directory {
+            directory_id: "d1".into(),
+            included: false,
+        })
+        .unwrap();
+        plan.apply(PlanEdit::Task {
+            directory_id: "d2".into(),
+            task: Task::Versions,
+            included: false,
+        })
+        .unwrap();
+
+        let report = sandbox.run(&plan);
+
+        assert_eq!(count_changes(&plan), 0);
+        assert_eq!(
+            sandbox.files(),
+            ["a.txt", "b.txt", "sub/c.txt", "unique.txt"]
+        );
+        assert!(work.join("a_v1.txt").exists());
+        assert_eq!(report.run.directories.len(), 1);
+        assert_eq!(summary(&report), RunSummary::default());
+    }
+
+    #[test]
+    fn a_batch_cancelled_midway_can_be_undone_completely() {
+        let sandbox = Sandbox::new();
+        let work = sandbox.root.with_file_name("work");
+        let mut plan = batch(&sandbox);
+        plan.directories[0].dedupe.as_mut().unwrap().removal = archive();
+        // 첫 진행 보고 뒤(파일 하나를 처리한 뒤)에 취소한다.
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = cancelled.clone();
+        let seen = AtomicBool::new(false);
+        let job = Job::new(
+            cancelled,
+            Box::new(move |progress| {
+                if progress.stage == Stage::Execute && seen.swap(true, Ordering::Relaxed) {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            }),
+        );
+
+        let report = run(&plan, &sandbox.history, &sandbox.trash, &job).unwrap();
+
+        assert!(report.run.cancelled);
+        assert!(work.join("a_v1.txt").exists(), "d2 must not have started");
+        sandbox
+            .history
+            .undo(&report.run.id, None, &Job::silent())
+            .unwrap();
+        assert_eq!(
+            sandbox.files(),
+            ["a.txt", "b.txt", "sub/c.txt", "unique.txt"]
+        );
+    }
+
+    #[test]
+    fn progress_names_the_directory_and_the_task() {
+        let sandbox = Sandbox::new();
+        let plan = batch(&sandbox);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let job = Job::new(
+            Arc::new(AtomicBool::new(false)),
+            Box::new(move |progress| sink.lock().unwrap().push(progress)),
+        );
+
+        run(&plan, &sandbox.history, &sandbox.trash, &job).unwrap();
+
+        let seen = seen.lock().unwrap();
+        let first = &seen[0];
+        assert_eq!(
+            (first.directory.as_str(), first.task),
+            ("d1", Some(Task::Dedupe))
+        );
+        assert_eq!((first.done, first.total), (0, 3));
+        let last = seen.last().unwrap();
+        assert_eq!((last.done, last.total), (3, 3));
     }
 }

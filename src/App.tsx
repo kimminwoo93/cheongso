@@ -80,7 +80,7 @@ function App() {
         {cleaning === null && page === "directories" && browsing === null && (
           <DirectoriesPage
             onOpen={setBrowsing}
-            onClean={(directory) => setCleaning([directory.id])}
+            onClean={setCleaning}
             onShowRun={showRun}
           />
         )}

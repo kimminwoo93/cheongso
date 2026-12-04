@@ -282,7 +282,7 @@ test("프리셋이 연결된 디렉터리는 정리를 시작한다", async () =
   );
   fireEvent.click(await screen.findByRole("button", { name: "다운로드 정리" }));
 
-  expect(onClean).toHaveBeenCalledWith(downloads);
+  expect(onClean).toHaveBeenCalledWith([downloads.id]);
 });
 
 test("마지막 실행 요약을 보여주고 누르면 그 실행의 이력을 연다", async () => {
@@ -314,4 +314,66 @@ test("실행한 적이 없으면 없다고 표시한다", async () => {
     <DirectoriesPage onOpen={onOpen} onClean={onClean} onShowRun={onShowRun} />,
   );
   expect(await screen.findByText("마지막 실행: 없음")).toBeTruthy();
+});
+
+/** 정리할 수 있는 둘, 프리셋이 없는 하나, 읽을 수 없는 하나. */
+const mixed = () => [
+  directory({ id: "d1", alias: "다운로드", presetId: "builtin:downloads" }),
+  directory({ id: "d2", alias: "작업 폴더", presetId: "builtin:downloads" }),
+  directory({ id: "d3", alias: "사진", presetId: null }),
+  directory({
+    id: "d4",
+    alias: "외장 백업",
+    presetId: "builtin:downloads",
+    status: "missing",
+  }),
+];
+
+test("전체 정리는 실행할 수 있는 디렉터리만 넘긴다", async () => {
+  mock.listDirectories.mockResolvedValue(mixed());
+  render(
+    <DirectoriesPage onOpen={onOpen} onClean={onClean} onShowRun={onShowRun} />,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "전체 정리" }));
+
+  expect(onClean).toHaveBeenCalledWith(["d1", "d2"]);
+});
+
+test("실행할 수 있는 디렉터리가 없으면 전체 정리를 누를 수 없다", async () => {
+  mock.listDirectories.mockResolvedValue([directory()]);
+  render(
+    <DirectoriesPage onOpen={onOpen} onClean={onClean} onShowRun={onShowRun} />,
+  );
+
+  const button = await screen.findByRole<HTMLButtonElement>("button", {
+    name: "전체 정리",
+  });
+  await screen.findByText("다운로드");
+  expect(button.disabled).toBe(true);
+});
+
+test("여러 디렉터리를 골라 한 번에 정리한다", async () => {
+  mock.listDirectories.mockResolvedValue(mixed());
+  render(
+    <DirectoriesPage onOpen={onOpen} onClean={onClean} onShowRun={onShowRun} />,
+  );
+  const check = (alias: string) =>
+    screen.getByRole<HTMLInputElement>("checkbox", { name: `${alias} 선택` });
+
+  await screen.findByText("작업 폴더");
+  expect(screen.queryByRole("button", { name: /선택 정리/ })).toBeNull();
+  // 프리셋이 없거나 읽을 수 없는 디렉터리는 고를 수 없다.
+  expect(check("사진").disabled).toBe(true);
+  expect(check("외장 백업").disabled).toBe(true);
+
+  fireEvent.click(check("작업 폴더"));
+  fireEvent.click(check("다운로드"));
+  fireEvent.click(screen.getByRole("button", { name: "선택 정리 (2)" }));
+
+  // 고른 순서가 아니라 리스트 순서로 넘긴다.
+  expect(onClean).toHaveBeenCalledWith(["d1", "d2"]);
+
+  fireEvent.click(check("다운로드"));
+  expect(screen.getByRole("button", { name: "선택 정리 (1)" })).toBeTruthy();
 });

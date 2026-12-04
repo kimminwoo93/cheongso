@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
-import type { JournalEntry, Run } from "../api";
+import type { JournalEntry, Run, RunDirectory } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { formatBytes, formatCount, formatDateTime } from "../format";
 import { describeError, ko } from "../i18n/ko";
+import { summaryLine, totals } from "../report";
 
 const t = ko.history;
 
@@ -16,18 +17,6 @@ type Props = {
   /** 처음에 선택해 보여줄 실행. */
   initialRunId?: string | null;
 };
-
-function totals(run: Run) {
-  return run.directories.reduce(
-    (sum, d) => ({
-      done: sum.done + d.summary.done,
-      skipped: sum.skipped + d.summary.skipped,
-      failed: sum.failed + d.summary.failed,
-      reclaimedBytes: sum.reclaimedBytes + d.summary.reclaimedBytes,
-    }),
-    { done: 0, skipped: 0, failed: 0, reclaimedBytes: 0 },
-  );
-}
 
 function badge(run: Run): string | null {
   if (run.finishedMs === null) return t.unfinishedBadge;
@@ -42,7 +31,10 @@ export function HistoryPage({ initialRunId = null }: Props) {
   const [entries, setEntries] = useState<JournalEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  /** 되돌리기 확인 중이면 그 범위. `directory`가 null이면 실행 전체. */
+  const [confirming, setConfirming] = useState<{
+    directory: RunDirectory | null;
+  } | null>(null);
   const [undoing, setUndoing] = useState(false);
 
   const select = useCallback((runId: string) => {
@@ -71,12 +63,16 @@ export function HistoryPage({ initialRunId = null }: Props) {
 
   const selected = runs?.find((run) => run.id === selectedId) ?? null;
 
-  async function undo(run: Run) {
-    setConfirming(false);
+  async function undo(run: Run, directory: RunDirectory | null) {
+    setConfirming(null);
     setUndoing(true);
     setError(null);
     try {
-      const report = await api.undoRun(run.id, null, () => {});
+      const report = await api.undoRun(
+        run.id,
+        directory?.directoryId ?? null,
+        () => {},
+      );
       setRuns((list) =>
         (list ?? []).map((r) => (r.id === run.id ? report.run : r)),
       );
@@ -148,7 +144,7 @@ export function HistoryPage({ initialRunId = null }: Props) {
               <button
                 type="button"
                 disabled={selected.undoable === 0 || undoing}
-                onClick={() => setConfirming(true)}
+                onClick={() => setConfirming({ directory: null })}
               >
                 {t.undoAll}
               </button>
@@ -162,6 +158,31 @@ export function HistoryPage({ initialRunId = null }: Props) {
               {totals(selected).reclaimedBytes > 0 &&
                 ` · ${ko.clean.reclaimed(formatBytes(totals(selected).reclaimedBytes))}`}
             </p>
+            {selected.directories.length > 1 && (
+              <ul className="run-directories">
+                {selected.directories.map((directory) => (
+                  <li key={directory.directoryId}>
+                    <strong>{directory.alias}</strong>
+                    <span>{summaryLine(directory.summary)}</span>
+                    <button
+                      type="button"
+                      className="link"
+                      disabled={
+                        undoing ||
+                        !visible.some(
+                          (entry) =>
+                            entry.directoryId === directory.directoryId &&
+                            canUndo(entry),
+                        )
+                      }
+                      onClick={() => setConfirming({ directory })}
+                    >
+                      {t.undoDirectory(directory.alias)}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
             {entries === null && <p className="muted">{ko.common.loading}</p>}
             <ul className="problems">
               {visible.slice(0, ENTRY_LIMIT).map((entry) => (
@@ -177,12 +198,16 @@ export function HistoryPage({ initialRunId = null }: Props) {
         )}
       </div>
 
-      {confirming && selected !== null && (
+      {confirming !== null && selected !== null && (
         <ConfirmDialog
-          title={t.undoTitle(formatCount(selected.undoable))}
+          title={
+            confirming.directory === null
+              ? t.undoTitle(formatCount(selected.undoable))
+              : t.undoDirectoryTitle(confirming.directory.alias)
+          }
           confirmLabel={ko.clean.undo}
-          onCancel={() => setConfirming(false)}
-          onConfirm={() => void undo(selected)}
+          onCancel={() => setConfirming(null)}
+          onConfirm={() => void undo(selected, confirming.directory)}
         >
           {selected.trashed > 0 && (
             <p>{ko.clean.trashedHint(formatCount(selected.trashed))}</p>
@@ -192,6 +217,12 @@ export function HistoryPage({ initialRunId = null }: Props) {
     </section>
   );
 }
+
+/** 앱에서 되돌릴 수 있는 변경: 끝났거나 끝났는지 모르는 이동. */
+const canUndo = (entry: JournalEntry) =>
+  entry.action.kind === "move" &&
+  !entry.undone &&
+  (entry.result.status === "done" || entry.result.status === "pending");
 
 function EntryRow({ entry }: { entry: JournalEntry }) {
   const { action, result } = entry;

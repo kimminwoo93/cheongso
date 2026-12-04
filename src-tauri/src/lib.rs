@@ -21,8 +21,8 @@ use cheongso_core::model::{
 use cheongso_core::plan::{self, Plan, PlanEdit};
 use cheongso_core::{CoreError, HashCache, Library, preset};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 struct AppState {
@@ -51,6 +51,8 @@ impl AppState {
 struct Jobs {
     running: AtomicBool,
     cancel: Mutex<Arc<AtomicBool>>,
+    /// 종료 확인을 묻는 중이거나, 끝내기로 하고 작업이 멈추기를 기다리는 중이다.
+    quitting: AtomicBool,
 }
 
 /// 작업이 끝나면(오류로 끝나도) 실행 중 표시를 푼다.
@@ -304,9 +306,119 @@ async fn plan_execute(
             .plans()
             .remove(&plan_id)
             .ok_or(CoreError::PlanNotFound)?;
+        let _awake = KeepAwake::start();
         execute::run(&plan, &history, &SystemTrash, &job)
     })
     .await
+}
+
+/// 실행하는 동안 시스템이 절전으로 들어가지 않게 한다. (NFR-0006-04)
+/// 막지 못해도 실행은 그대로 진행한다.
+struct KeepAwake {
+    #[cfg(target_os = "macos")]
+    caffeinate: Option<std::process::Child>,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    safe fn SetThreadExecutionState(flags: u32) -> u32;
+}
+
+#[cfg(windows)]
+const ES_CONTINUOUS: u32 = 0x8000_0000;
+#[cfg(windows)]
+const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+
+impl KeepAwake {
+    /// 만든 스레드에서 버려야 한다. Windows의 절전 방지 상태는 스레드에 묶여 있다.
+    fn start() -> Self {
+        #[cfg(windows)]
+        SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+        Self {
+            // `-w`로 이 프로세스가 끝나면 caffeinate도 끝나게 한다.
+            #[cfg(target_os = "macos")]
+            caffeinate: std::process::Command::new("/usr/bin/caffeinate")
+                .args(["-i", "-w", &std::process::id().to_string()])
+                .spawn()
+                .ok(),
+        }
+    }
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        SetThreadExecutionState(ES_CONTINUOUS);
+        #[cfg(target_os = "macos")]
+        if let Some(mut child) = self.caffeinate.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// 실행 리포트를 사용자가 고른 위치에 저장한다. 취소하면 `false`. (FR-0006-25)
+/// 확장자는 `file_name`의 것으로 정한다.
+#[tauri::command]
+async fn report_save(app: AppHandle, file_name: String, contents: String) -> CommandResult<bool> {
+    let extension = match file_name.rsplit_once('.') {
+        Some((_, "csv")) => "csv",
+        _ => "txt",
+    };
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter(extension.to_uppercase(), &[extension])
+        .set_file_name(file_name)
+        .blocking_save_file()
+        .and_then(|picked| picked.into_path().ok());
+    let Some(destination) = picked else {
+        return Ok(false);
+    };
+    std::fs::write(&destination, contents).map_err(|e| CoreError::Storage {
+        detail: e.to_string(),
+    })?;
+    Ok(true)
+}
+
+/// 작업이 도는 중에 앱을 끝내려 하면 확인을 받는다. (NFR-0006-03)
+/// 끝내기로 하면 처리 중인 파일 하나를 마치게 한 뒤 앱을 끝낸다.
+fn confirm_quit(app: &AppHandle) {
+    // 확인을 이미 묻고 있거나 멈추기를 기다리는 중이면 다시 묻지 않는다.
+    if app
+        .state::<AppState>()
+        .jobs
+        .quitting
+        .swap(true, Ordering::SeqCst)
+    {
+        return;
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message("정리가 진행 중입니다. 지금 끝내면 처리 중인 파일까지만 마치고 멈춥니다. 이미 한 변경은 이력에 남습니다.")
+        .title("청소")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "멈추고 끝내기".into(),
+            "계속 진행".into(),
+        ))
+        .show(move |confirmed| {
+            if !confirmed {
+                let jobs = &handle.state::<AppState>().jobs;
+                jobs.quitting.store(false, Ordering::SeqCst);
+                return;
+            }
+            std::thread::spawn(move || {
+                let jobs = &handle.state::<AppState>().jobs;
+                jobs.cancel();
+                // 처리 중인 파일을 마칠 때까지 기다린다. 도중에 끝내면 반쯤 복사된 파일이 남는다.
+                while jobs.running.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                handle.exit(0);
+            });
+        });
 }
 
 /// 진행 중인 스캔·실행·되돌리기를 취소한다.
@@ -438,6 +550,18 @@ pub fn run() {
             });
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window
+                    .state::<AppState>()
+                    .jobs
+                    .running
+                    .load(Ordering::SeqCst)
+            {
+                api.prevent_close();
+                confirm_quit(window.app_handle());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             core_version,
             directory_list,
@@ -462,11 +586,23 @@ pub fn run() {
             plan_update,
             plan_discard,
             plan_execute,
+            report_save,
             job_cancel,
             history_list,
             history_entries,
             history_undo,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            // 메뉴나 단축키로 끝내는 경우. `code`가 있으면 앱이 스스로 끝내는 중이다.
+            if let RunEvent::ExitRequested {
+                api, code: None, ..
+            } = event
+                && app.state::<AppState>().jobs.running.load(Ordering::SeqCst)
+            {
+                api.prevent_exit();
+                confirm_quit(app);
+            }
+        });
 }
