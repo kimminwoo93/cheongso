@@ -177,6 +177,27 @@ test("일치 방식을 정규식으로 바꾸면 쓰던 글자가 같은 뜻으�
   expect(text().value).toBe("^보고서 \\(1\\)\\.v2");
 });
 
+test("버전 표기로 볼 정규식을 한 줄에 하나씩 적어 저장한다", async () => {
+  await openUserPreset();
+  fireEvent.click(screen.getByRole("checkbox", { name: "② 파일 최신화" }));
+  const patterns = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "사용자 정의 패턴 (정규식, 한 줄에 하나)",
+  });
+  expect(patterns.getAttribute("aria-describedby")).toBe(
+    screen.getByText(/이름의 끝에 맞으면/).id,
+  );
+
+  // 쉼표와 앞뒤 공백도 정규식의 일부다.
+  fireEvent.change(patterns, { target: { value: "_r(\\d{1,3})\n draft" } });
+  fireEvent.click(button("저장"));
+
+  await waitFor(() => expect(mock.savePreset).toHaveBeenCalled());
+  expect(mock.savePreset.mock.calls[0][0].versions!.markers.custom).toEqual([
+    "_r(\\d{1,3})",
+    " draft",
+  ]);
+});
+
 test("규칙의 대상 폴더에 변수를 넣고 순서를 바꾼다", async () => {
   await openUserPreset();
   fireEvent.click(screen.getByRole("checkbox", { name: "③ 파일 자동 분류" }));

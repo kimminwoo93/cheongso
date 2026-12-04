@@ -31,6 +31,8 @@ pub enum InvalidReason {
     InvalidRange,
     /// 정규식으로 읽을 수 없거나 너무 길다.
     InvalidPattern,
+    /// 빈 글자와도 맞는 정규식. 버전 표기로는 쓸 수 없다.
+    MatchesEmpty,
 }
 
 pub fn is_built_in(id: &str) -> bool {
@@ -94,6 +96,7 @@ pub fn default_versions() -> VersionSettings {
             copy_label: true,
             date_suffix: false,
             status_suffix: Vec::new(),
+            custom: Vec::new(),
         },
         keep_previous: 0,
         archive_folder: "_이전 버전".into(),
@@ -151,6 +154,15 @@ pub fn normalize(preset: &mut Preset) {
     if let Some(versions) = &mut preset.versions {
         versions.archive_folder = clean_folder(&versions.archive_folder);
         versions.markers.status_suffix = clean_list(&versions.markers.status_suffix, false);
+        // 이름은 끝의 공백을 떼고 보므로 끝이 공백인 정규식은 맞을 일이 없다. 끝만 다듬고
+        // 빈 줄은 버린다. 앞의 공백은 ` copy`처럼 뜻이 있다.
+        for pattern in &mut versions.markers.custom {
+            pattern.truncate(pattern.trim_end().len());
+        }
+        versions
+            .markers
+            .custom
+            .retain(|pattern| !pattern.is_empty());
     }
     if let Some(classify) = &mut preset.classify {
         for category in &mut classify.categories {
@@ -192,12 +204,33 @@ const MAX_PATTERN_CHARS: usize = 200;
 /// 파일 이름은 합친 형태(NFC)로 읽으므로 패턴도 그렇게 바꿔서 읽는다.
 pub fn name_pattern(text: &str) -> Option<regex::Regex> {
     let text: String = text.nfc().collect();
-    if text.chars().count() > MAX_PATTERN_CHARS {
+    compile(&text, &text)
+}
+
+/// 버전 표기로 쓸 정규식을 읽는다. 이름의 끝에만 맞도록 읽는다. (FR-0003-07)
+///
+/// 빈 글자와 맞는 정규식은 받지 않는다. 모든 이름의 끝에 맞아서 표기를 가려내지 못한다.
+pub fn marker_pattern(text: &str) -> Result<regex::Regex, InvalidReason> {
+    let text: String = text.nfc().collect();
+    // 감싸기 전의 정규식부터 읽을 수 있어야 한다. `a)|(b`는 감싸면 읽히지만 뜻이 달라진다.
+    let pattern = compile(&text, &text)
+        .and_then(|_| compile(&text, &format!("(?:{text})$")))
+        .ok_or(InvalidReason::InvalidPattern)?;
+    if pattern.is_match("") {
+        return Err(InvalidReason::MatchesEmpty);
+    }
+    Ok(pattern)
+}
+
+/// `written`은 사용자가 쓴 정규식이고 `full`은 실제로 읽을 정규식이다.
+fn compile(written: &str, full: &str) -> Option<regex::Regex> {
+    if written.chars().count() > MAX_PATTERN_CHARS {
         return None;
     }
+    let text = full;
     // 크기 한도는 크레이트의 기본값과 같다. `\w{30}` 같은 평범한 패턴도 유니코드 표 때문에
     // 몇 MB가 된다. 길이를 200자로 묶어 두었으므로 읽는 시간이 끝없이 늘지는 않는다.
-    regex::RegexBuilder::new(&text)
+    regex::RegexBuilder::new(text)
         .case_insensitive(true)
         .size_limit(10 << 20)
         .build()
@@ -216,6 +249,15 @@ pub fn validate(preset: &Preset) -> Result<(), CoreError> {
     }
     if let Some(versions) = &preset.versions {
         check_folder("versions.archiveFolder", &versions.archive_folder, false)?;
+        for (index, pattern) in versions.markers.custom.iter().enumerate() {
+            let field = format!("versions.markers.custom[{index}]");
+            if pattern.trim().is_empty() {
+                return invalid(&field, InvalidReason::Empty);
+            }
+            if let Err(reason) = marker_pattern(pattern) {
+                return invalid(&field, reason);
+            }
+        }
     }
     if let Some(classify) = &preset.classify {
         validate_classify(classify)?;
@@ -575,6 +617,43 @@ mod tests {
                 InvalidReason::InvalidPattern
             ))
         );
+        let custom = |patterns: &[&str]| {
+            let mut preset = built_ins().remove(1);
+            preset.versions.as_mut().unwrap().markers.custom =
+                patterns.iter().map(|p| p.to_string()).collect();
+            preset
+        };
+        assert_eq!(invalid_reason(&custom(&[r"_r(\d+)", " draft"])), None);
+        assert_eq!(
+            invalid_reason(&custom(&["_ok", "_r("])),
+            Some((
+                "versions.markers.custom[1]".into(),
+                InvalidReason::InvalidPattern
+            ))
+        );
+        // `(?:a|b` 같은 꼴로 감싸는 괄호를 깨는 정규식도 읽지 못하는 것으로 본다.
+        assert_eq!(
+            invalid_reason(&custom(&["a)|(b"])),
+            Some((
+                "versions.markers.custom[0]".into(),
+                InvalidReason::InvalidPattern
+            ))
+        );
+        for empty in ["x*", "(_v)?", "^"] {
+            assert_eq!(
+                invalid_reason(&custom(&[empty])),
+                Some((
+                    "versions.markers.custom[0]".into(),
+                    InvalidReason::MatchesEmpty
+                )),
+                "{empty}"
+            );
+        }
+        // 빈 줄은 저장할 때 버린다.
+        let mut blank = custom(&["", "  ", " draft \r"]);
+        normalize(&mut blank);
+        assert_eq!(blank.versions.unwrap().markers.custom, vec![" draft"]);
+
         // 평범한 패턴은 유니코드 표 때문에 커도 받는다.
         for fine in [r"^\w{24}$", r"^\w{1,30}_final$", r"\p{L}{30}"] {
             assert_eq!(

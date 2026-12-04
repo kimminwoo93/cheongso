@@ -100,6 +100,10 @@ pub struct VersionMarkers {
     pub date_suffix: bool,
     /// 비어 있으면 상태 접미사를 인식하지 않는다.
     pub status_suffix: Vec<String>,
+    /// 사용자가 정한 표기. 이름 끝에 맞춰 보는 정규식이다. (FR-0003-07)
+    /// 이 항목이 생기기 전에 저장한 프리셋에는 없다.
+    #[serde(default)]
+    pub custom: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

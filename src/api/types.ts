@@ -275,6 +275,8 @@ export type VersionSettings = {
     copyLabel: boolean;
     dateSuffix: boolean;
     statusSuffix: string[];
+    /** 이름 끝에 맞춰 보는 정규식. */
+    custom: string[];
   };
   keepPrevious: number;
   archiveFolder: string;
@@ -345,7 +347,8 @@ export type InvalidReason =
   | "duplicateName"
   | "noConditions"
   | "invalidRange"
-  | "invalidPattern";
+  | "invalidPattern"
+  | "matchesEmpty";
 
 /** 앱 설정. src-tauri/crates/core/src/settings.rs */
 export type Settings = {

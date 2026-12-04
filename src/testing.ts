@@ -31,6 +31,7 @@ export const defaults: PresetDefaults = {
       copyLabel: true,
       dateSuffix: false,
       statusSuffix: [],
+      custom: [],
     },
     keepPrevious: 0,
     archiveFolder: "_이전 버전",

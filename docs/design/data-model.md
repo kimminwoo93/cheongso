@@ -82,6 +82,7 @@ type VersionSettings = {
     copyLabel: boolean; // " - 복사본", " copy"    기본 true
     dateSuffix: boolean; // "_20261203"           기본 false (PRD-0003 Q2)
     statusSuffix: string[]; // ["최종", "final", …]  빈 배열 = 꺼짐
+    custom: string[]; // 이름 끝에 맞춰 보는 정규식 (FR-0003-07). 파일에 없으면 빈 배열
   };
   keepPrevious: number; // 최신본 외에 남길 직전 버전 수, 기본 0
   archiveFolder: string; // 기본 "_이전 버전" (대상 디렉터리 기준 상대 경로)
@@ -89,6 +90,8 @@ type VersionSettings = {
   stripMarkerFromLatest: boolean; // 기본 false (FR-0003-22)
 };
 ```
+
+`custom`의 정규식은 이름 조건의 정규식(3.3)과 같은 제한을 받고, 빈 글자와 맞으면 안 된다. 첫 번째 괄호에 잡힌 숫자가 있으면 버전 번호로 쓴다. 기본 표기보다 먼저 보고 한 이름에서 한 번만 벗긴다. 이 항목이 생기기 전에 저장한 파일에는 `custom`이 없으므로 없으면 빈 배열로 읽는다.
 
 보관 시 파일명은 `<원래 이름>_<수정일 YYYYMMDD>.<확장자>`다(FR-0003-24).
 

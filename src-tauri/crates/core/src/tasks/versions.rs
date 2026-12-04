@@ -11,6 +11,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::model::VersionSettings;
 use crate::name::{self, Marker, MarkerKind, MarkerRules};
+use crate::preset;
 use crate::scan::FileEntry;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -87,12 +88,20 @@ pub fn find<'a>(
     files: impl IntoIterator<Item = &'a FileEntry>,
     settings: &VersionSettings,
 ) -> Vec<VersionGroup> {
+    // 읽을 수 없는 정규식은 저장할 때와 스캔을 시작할 때 걸러진다.
+    let custom: Vec<_> = settings
+        .markers
+        .custom
+        .iter()
+        .filter_map(|text| preset::marker_pattern(text).ok())
+        .collect();
     let rules = MarkerRules {
         copy_number: settings.markers.copy_number,
         version_suffix: settings.markers.version_suffix,
         copy_label: settings.markers.copy_label,
         date_suffix: settings.markers.date_suffix,
         status_suffix: &settings.markers.status_suffix,
+        custom: &custom,
     };
     // 같은 폴더 · 같은 확장자 · 같은 기준 이름. (FR-0003-01)
     let mut by_key: HashMap<(PathBuf, String, String), Vec<Member<'a>>> = HashMap::new();
@@ -564,6 +573,28 @@ pub(crate) mod tests {
         with_dates.markers.date_suffix = true;
         let found = groups(temp.path(), &with_dates);
         assert_eq!(kept(&found[0]), ["회의록_20261202.md"]);
+    }
+
+    #[test]
+    fn custom_patterns_group_files_and_order_them_by_their_number() {
+        let temp = TempDir::new().unwrap();
+        // 번호가 큰 쪽이 최신본이다. 시각도 같은 순서다.
+        write(temp.path(), "도면_r2.dwg", 11, 1);
+        write(temp.path(), "도면_R10.dwg", 11, 2);
+        // 숫자가 없는 표기는 시각으로 정한다.
+        write(temp.path(), "메모.txt", 11, 1);
+        write(temp.path(), "메모_draft.txt", 11, 5);
+        // 패턴이 없으면 묶이지 않던 이름들이다.
+        assert_eq!(groups(temp.path(), &settings()), []);
+
+        let mut custom = settings();
+        custom.markers.custom = vec![r"_r(\d+)".into(), "_draft".into()];
+        let found = groups(temp.path(), &custom);
+
+        assert_eq!(found.len(), 2);
+        assert_eq!(kept(&found[0]), ["도면_R10.dwg"]);
+        assert!(!found[0].needs_review);
+        assert_eq!(kept(&found[1]), ["메모_draft.txt"]);
     }
 
     #[test]

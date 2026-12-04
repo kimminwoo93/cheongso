@@ -349,6 +349,9 @@ export const ko = {
     copyLabel: "복사본 표기 — - 복사본, copy",
     dateSuffix: "날짜 접미사 — _20261203",
     statusSuffix: "상태 접미사 (쉼표로 구분, 비우면 꺼짐)",
+    custom: "사용자 정의 패턴 (정규식, 한 줄에 하나)",
+    customHint:
+      "확장자를 뺀 이름의 끝에 맞으면 버전 표기로 봅니다. 대소문자는 가리지 않습니다. 첫 번째 괄호에 숫자가 잡히면 그 숫자가 큰 쪽을 최신본으로 보고, 없으면 수정 시각으로 정합니다. 한 이름에서 한 번만, 기본 표기보다 먼저 맞춰 봅니다. 구분 기호(_ 등)도 함께 적으세요. 예: _r(\\d+)",
     keepPrevious: "직전 버전 추가 보관 (개)",
     removal: "구버전 처리",
     archiveFolder: "보관 폴더",
@@ -426,6 +429,8 @@ const invalidReason: Record<InvalidReason, string> = {
   duplicateName: "같은 이름이 이미 있습니다.",
   noConditions: "조건이 하나 이상 필요합니다.",
   invalidRange: "최소값이 최대값보다 큽니다.",
+  matchesEmpty:
+    "빈 글자와도 맞는 정규식은 쓸 수 없습니다. 예: x* 대신 x+ 를 쓰세요.",
   invalidPattern:
     "정규식으로 읽을 수 없습니다. 문법이 틀렸거나, 200자를 넘거나, 반복 횟수가 너무 크거나, 역참조(\\1)·전후방 탐색((?=…))처럼 지원하지 않는 문법이 들어 있을 수 있습니다.",
 };
@@ -437,6 +442,8 @@ export function describeField(field: string): string {
   if (field === "name") return ko.presets.name;
   if (field.startsWith("dedupe"))
     return `${ko.dedupe.title} › ${ko.dedupe.archiveFolder}`;
+  if (field.startsWith("versions.markers.custom"))
+    return `${ko.versions.title} › 사용자 정의 패턴${position}(빈 줄은 세지 않음)`;
   if (field.startsWith("versions"))
     return `${ko.versions.title} › ${ko.versions.archiveFolder}`;
   if (field.startsWith("classify.categories"))

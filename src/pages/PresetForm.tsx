@@ -200,6 +200,7 @@ function VersionFields(props: {
 }) {
   const { value, onChange } = props;
   const t = ko.versions;
+  const customId = useId();
   const marker = (
     key: "copyNumber" | "versionSuffix" | "copyLabel" | "dateSuffix",
   ) => (
@@ -233,6 +234,31 @@ function VersionFields(props: {
           }
         />
       </label>
+      <label className="field">
+        <span>{t.custom}</span>
+        <textarea
+          rows={Math.max(2, value.markers.custom.length + 1)}
+          aria-describedby={`${customId}-hint`}
+          spellCheck={false}
+          value={value.markers.custom.join("\n")}
+          onChange={(event) =>
+            onChange({
+              ...value,
+              markers: {
+                ...value.markers,
+                // 빈 줄은 저장할 때 코어가 버린다. 여기서 버리면 줄을 바꿀 수 없다.
+                custom:
+                  event.target.value === ""
+                    ? []
+                    : event.target.value.split("\n"),
+              },
+            })
+          }
+        />
+      </label>
+      <p id={`${customId}-hint`} className="muted">
+        {t.customHint}
+      </p>
       <NumberInput
         label={t.keepPrevious}
         value={value.keepPrevious}

@@ -61,7 +61,8 @@ code {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -109,7 +110,8 @@ button.chip {
 }
 
 input,
-select {
+select,
+textarea {
   padding: 5px 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -865,4 +867,10 @@ fieldset.flow-body {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+textarea {
+  width: 100%;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }

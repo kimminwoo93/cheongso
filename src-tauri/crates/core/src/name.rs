@@ -1,5 +1,6 @@
 //! 파일명 다루기: 이름과 확장자 분리, 복사본 표기 인식, 충돌 시 번호 붙이기.
 
+use regex::Regex;
 use std::path::{Path, PathBuf};
 
 /// `보고서.tar.gz` → (`보고서.tar`, `Some("gz")`). 점으로 시작하는 이름은 확장자가 없는 것으로 본다.
@@ -90,6 +91,8 @@ pub struct MarkerRules<'a> {
     pub copy_label: bool,
     pub date_suffix: bool,
     pub status_suffix: &'a [String],
+    /// 사용자가 정한 표기. 이름 끝에 맞도록 읽어 둔 정규식이다. (FR-0003-07)
+    pub custom: &'a [Regex],
 }
 
 /// 확장자를 뺀 이름을 기준 이름과 버전 표기로 나눈다. 표기가 여러 겹이면 모두 벗긴다.
@@ -99,9 +102,15 @@ pub struct MarkerRules<'a> {
 pub fn parse_markers<'a>(stem: &'a str, rules: MarkerRules<'_>) -> (&'a str, Vec<Marker>) {
     let mut base = stem.trim_end();
     let mut markers = Vec::new();
-    while let Some((rest, marker)) = strip_marker(base, rules) {
+    let mut rules = rules;
+    while let Some((rest, marker, by_custom)) = strip_marker(base, rules) {
         base = rest;
         markers.push(marker);
+        // 사용자가 정한 표기는 한 이름에서 한 번만 벗긴다. `_(\d+)` 같은 정규식을 거듭
+        // 적용하면 `견적_2024_3`과 `견적_2025_4`가 같은 기준 이름이 된다.
+        if by_custom {
+            rules.custom = &[];
+        }
     }
     markers.reverse();
     (base, markers)
@@ -109,7 +118,13 @@ pub fn parse_markers<'a>(stem: &'a str, rules: MarkerRules<'_>) -> (&'a str, Vec
 
 const SEPARATORS: [char; 3] = ['_', '-', ' '];
 
-fn strip_marker<'a>(stem: &'a str, rules: MarkerRules<'_>) -> Option<(&'a str, Marker)> {
+/// 끝의 표기 하나를 벗긴다. 세 번째 값은 사용자가 정한 표기였는지다.
+fn strip_marker<'a>(stem: &'a str, rules: MarkerRules<'_>) -> Option<(&'a str, Marker, bool)> {
+    // 사용자가 일부러 적은 표기를 먼저 본다. 기본 표기를 먼저 보면 `_final_v(\d+)`의
+    // `_v2`를 기본 표기가 떼어 가서 사용자의 표기는 맞을 일이 없다.
+    if let Some((rest, marker)) = custom(stem, rules.custom) {
+        return Some((rest, marker, true));
+    }
     let found = None
         .or_else(|| rules.copy_number.then(|| copy_number(stem)).flatten())
         .or_else(|| rules.version_suffix.then(|| version_suffix(stem)).flatten())
@@ -118,7 +133,7 @@ fn strip_marker<'a>(stem: &'a str, rules: MarkerRules<'_>) -> Option<(&'a str, M
         .or_else(|| status_suffix(stem, rules.status_suffix));
     let (rest, marker) = found?;
     let rest = rest.trim_end();
-    (!rest.is_empty()).then_some((rest, marker))
+    (!rest.is_empty()).then_some((rest, marker, false))
 }
 
 /// 끝의 숫자를 떼어 낸다. `abc123` → (`abc`, `123`)
@@ -239,6 +254,45 @@ fn status_suffix<'a>(stem: &'a str, suffixes: &[String]) -> Option<(&'a str, Mar
         .map(|rest| (rest, marker))
 }
 
+/// 사용자가 정한 정규식이 이름 끝에 맞으면 그 부분을 표기로 본다. (FR-0003-07)
+///
+/// 첫 번째 괄호 묶음에 숫자가 잡히면 버전 번호로 보아 이름으로 순서를 정한다
+/// (`_r(\d+)`의 `_r12` → 12). 없으면 상태 접미사처럼 시각으로 순서를 정한다.
+fn custom<'a>(stem: &'a str, patterns: &[Regex]) -> Option<(&'a str, Marker)> {
+    patterns.iter().find_map(|pattern| {
+        let found = pattern.captures(stem)?;
+        let whole = found.get(0)?;
+        // 빈 글자에 맞은 것은 표기가 아니다. 표기로 보면 벗겨도 이름이 줄지 않는다.
+        if whole.is_empty() || whole.end() != stem.len() {
+            return None;
+        }
+        // 기준 이름이 남지 않으면 표기가 아니다. 다음 정규식을 본다.
+        let rest = stem[..whole.start()].trim_end();
+        if rest.is_empty() {
+            return None;
+        }
+        // 숫자가 너무 크면 기본 표기와 같이 표기로 보지 않는다.
+        let number = match found.get(1) {
+            Some(group) => numbers(group.as_str())?,
+            None => Vec::new(),
+        };
+        let kind = if number.is_empty() {
+            MarkerKind::Status
+        } else {
+            MarkerKind::Version
+        };
+        Some((rest, Marker { kind, number }))
+    })
+}
+
+/// 글자 사이의 숫자들. `1.2` → `[1, 2]`. 숫자가 없으면 비어 있고, 너무 크면 `None`.
+fn numbers(text: &str) -> Option<Vec<u32>> {
+    text.split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse().ok())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +374,7 @@ mod tests {
             copy_label: true,
             date_suffix: true,
             status_suffix: &STATUS,
+            custom: &[],
         }
     }
 
@@ -473,6 +528,7 @@ mod tests {
             copy_label: false,
             date_suffix: false,
             status_suffix: &[],
+            custom: &[],
         };
         for stem in ["a (1)", "a_v2", "a copy", "a_20261203", "a_최종"] {
             assert_eq!(parse_markers(stem, none), (stem, vec![]), "{stem}");
@@ -482,5 +538,114 @@ mod tests {
             ..none
         };
         assert_eq!(parse_markers("a_v2 (1)", only_copies).0, "a_v2");
+    }
+
+    #[test]
+    fn custom_patterns_mark_the_end_of_a_name() {
+        let patterns: Vec<Regex> = [r"_r(\d+)", "_draft", r"\[(\d+\.\d+)\]", "x*"]
+            .iter()
+            .map(|text| {
+                crate::preset::marker_pattern(text).unwrap_or_else(|_| {
+                    // 빈 글자와 맞는 정규식은 저장할 때 걸러지지만, 들어와도 표기로 보지 않아야 한다.
+                    Regex::new(&format!("(?i)(?:{text})$")).unwrap()
+                })
+            })
+            .collect();
+        let rules = MarkerRules {
+            custom: &patterns,
+            ..all()
+        };
+        let parsed = |stem| {
+            let (base, markers) = parse_markers(stem, rules);
+            let markers: Vec<_> = markers.into_iter().map(|m| (m.kind, m.number)).collect();
+            (base, markers)
+        };
+
+        // 괄호에 잡힌 숫자는 버전 번호다.
+        assert_eq!(
+            parsed("도면_R12"),
+            ("도면", vec![(MarkerKind::Version, vec![12])])
+        );
+        assert_eq!(
+            parsed("도면[1.2]"),
+            ("도면", vec![(MarkerKind::Version, vec![1, 2])])
+        );
+        // 숫자가 없으면 시각으로 순서를 정하는 표기다.
+        assert_eq!(
+            parsed("도면_Draft"),
+            ("도면", vec![(MarkerKind::Status, vec![])])
+        );
+        // 기본 표기와 겹쳐도 모두 벗긴다.
+        assert_eq!(
+            parsed("도면_r3 (1)"),
+            (
+                "도면",
+                vec![
+                    (MarkerKind::Version, vec![3]),
+                    (MarkerKind::CopyNumber, vec![1])
+                ]
+            )
+        );
+        // 이름 끝이 아니면 표기가 아니고, 이름 전체가 표기일 수도 없다.
+        assert_eq!(parsed("도면_r12_현장"), ("도면_r12_현장", vec![]));
+        assert_eq!(parsed("_r12"), ("_r12", vec![]));
+        // 한 이름에서 한 번만 벗긴다.
+        assert_eq!(
+            parsed("도면_r2_r3"),
+            ("도면_r2", vec![(MarkerKind::Version, vec![3])])
+        );
+        // 너무 큰 숫자는 표기가 아니다.
+        assert_eq!(parsed("도면_r99999999999"), ("도면_r99999999999", vec![]));
+        // 빈 글자에 맞는 정규식으로 멈추지 않는다.
+        assert_eq!(parsed("도면"), ("도면", vec![]));
+        assert_eq!(
+            parsed("도면xx"),
+            ("도면", vec![(MarkerKind::Status, vec![])])
+        );
+    }
+
+    #[test]
+    fn a_loose_custom_pattern_is_applied_once_and_before_the_built_in_markers() {
+        let compiled = |texts: &[&str]| -> Vec<Regex> {
+            texts
+                .iter()
+                .map(|text| crate::preset::marker_pattern(text).unwrap())
+                .collect()
+        };
+        fn parsed<'a>(stem: &'a str, patterns: &[Regex]) -> (&'a str, Vec<(MarkerKind, Vec<u32>)>) {
+            let rules = MarkerRules {
+                custom: patterns,
+                ..all()
+            };
+            let (base, markers) = parse_markers(stem, rules);
+            (
+                base,
+                markers.into_iter().map(|m| (m.kind, m.number)).collect(),
+            )
+        }
+
+        // 연도가 다른 파일이 한 그룹이 되지 않는다.
+        let number = compiled(&[r"_(\d+)"]);
+        assert_eq!(
+            parsed("견적_2024_3", &number),
+            ("견적_2024", vec![(MarkerKind::Version, vec![3])])
+        );
+        assert_eq!(parsed("견적_2025_4", &number).0, "견적_2025");
+        // 아무 글자나 맞는 정규식도 한 글자만 벗긴다.
+        let any = compiled(&["."]);
+        assert_eq!(parsed("memo", &any).0, "mem");
+        assert_eq!(parsed("map", &any).0, "ma");
+        // 기본 표기가 끝을 먼저 떼어 가지 않는다.
+        let stacked = compiled(&[r"_final_v(\d+)"]);
+        assert_eq!(
+            parsed("보고서_final_v2", &stacked),
+            ("보고서", vec![(MarkerKind::Version, vec![2])])
+        );
+        // 이름 전체에 맞는 정규식은 넘기고 다음 정규식을 본다.
+        let fallback = compiled(&[".+", "_old"]);
+        assert_eq!(
+            parsed("보고서_old", &fallback),
+            ("보고서", vec![(MarkerKind::Status, vec![])])
+        );
     }
 }
