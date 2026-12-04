@@ -31,6 +31,8 @@ vi.mock("../api", async (importOriginal) => ({
   findCrossDuplicates: vi.fn(),
   historyEntries: vi.fn(),
   saveReport: vi.fn(),
+  openFile: vi.fn(),
+  revealFile: vi.fn(),
 }));
 
 const mock = vi.mocked(api);
@@ -1114,4 +1116,68 @@ test("중복 제거를 하는 디렉터리가 하나뿐이면 디렉터리 사�
   expect(
     screen.queryByRole("region", { name: "디렉터리 사이의 중복" }),
   ).toBeNull();
+});
+
+test("미리보기에서 파일을 열거나 위치를 볼 수 있다", async () => {
+  mock.openFile.mockResolvedValue();
+  mock.revealFile.mockResolvedValue();
+  show();
+
+  fireEvent.click(
+    await screen.findByRole("button", { name: "sub/a.pdf 열기" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "a.pdf 위치 보기" }));
+
+  expect(mock.openFile).toHaveBeenCalledWith("/data/dl/sub/a.pdf");
+  expect(mock.revealFile).toHaveBeenCalledWith("/data/dl/a.pdf");
+  expect(mock.updatePlan).not.toHaveBeenCalled();
+});
+
+test("파일을 열지 못하면 알리고 미리보기는 그대로 둔다", async () => {
+  mock.openFile.mockRejectedValue({ code: "outsideDirectory" });
+  show();
+
+  fireEvent.click(await screen.findByRole("button", { name: "a.pdf 열기" }));
+
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "등록한 디렉터리 밖의 경로는 볼 수 없습니다.",
+  );
+  expect(screen.getByRole("button", { name: "2건 실행" })).toBeTruthy();
+});
+
+test("사라진 파일을 열려고 하면 파일 문제로 알리고, 다시 열면 지운다", async () => {
+  mock.openFile.mockRejectedValueOnce({
+    code: "directoryUnavailable",
+    detail: "No such file",
+  });
+  mock.openFile.mockResolvedValue();
+  show();
+
+  fireEvent.click(await screen.findByRole("button", { name: "a.pdf 열기" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "파일을 열 수 없습니다. (No such file)",
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "a.pdf 열기" }));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
+
+test("실행을 시작한 뒤에 도착한 열기 오류는 진행 화면을 가리지 않는다", async () => {
+  let fail: (reason: unknown) => void = () => {};
+  mock.openFile.mockReturnValue(
+    new Promise<void>((_, reject) => {
+      fail = reject;
+    }),
+  );
+  mock.executePlan.mockReturnValue(new Promise(() => {}));
+  show();
+
+  fireEvent.click(await screen.findByRole("button", { name: "a.pdf 열기" }));
+  fireEvent.click(screen.getByRole("button", { name: "2건 실행" }));
+  await waitFor(() => expect(mock.executePlan).toHaveBeenCalled());
+  fail({ code: "outsideDirectory" });
+  await Promise.resolve();
+
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "취소" })).toBeTruthy();
 });

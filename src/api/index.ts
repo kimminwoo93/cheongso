@@ -56,6 +56,13 @@ export const openEntry = (id: string, location: string[]) =>
 export const revealEntry = (id: string, location: string[]) =>
   invoke<void>("browse_reveal", { id, location });
 
+/** 미리보기에 나온 파일을 OS 기본 프로그램으로 연다. 등록된 디렉터리 안의 파일만 받는다. */
+export const openFile = (path: string) => invoke<void>("file_open", { path });
+
+/** 미리보기에 나온 파일을 OS 파일 탐색기에서 보여준다. */
+export const revealFile = (path: string) =>
+  invoke<void>("file_reveal", { path });
+
 /** 진행 상황을 받을 채널을 만든다. */
 function progressChannel(onProgress: (progress: Progress) => void) {
   const channel = new Channel<Progress>();

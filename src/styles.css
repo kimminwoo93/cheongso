@@ -687,7 +687,7 @@ main {
 .group li,
 .problems li {
   display: grid;
-  grid-template-columns: 90px minmax(0, 1fr) auto;
+  grid-template-columns: 90px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 10px;
   padding: 4px 12px;
@@ -743,7 +743,7 @@ details.group > summary {
 
 .group li:has(.inline-form),
 details.group li {
-  grid-template-columns: 28px minmax(0, 1fr) auto;
+  grid-template-columns: 28px minmax(0, 1fr) auto auto;
 }
 
 .inline-form {
@@ -794,4 +794,10 @@ fieldset.flow-body {
   border: 0;
   margin: 0;
   min-width: 0;
+}
+
+.file-links {
+  display: flex;
+  gap: 8px;
+  white-space: nowrap;
 }

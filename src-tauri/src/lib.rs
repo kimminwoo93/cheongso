@@ -4,7 +4,7 @@
 //! WebView에는 파일 시스템이나 대화상자 권한을 주지 않는다. (FR-0001-06)
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -227,6 +227,40 @@ fn browse_reveal(
 ) -> CommandResult<()> {
     let (root, _) = with_library(&state, |library| library.browse_context(&id))?;
     let path = browse::resolve(&root, &location)?;
+    app.opener()
+        .reveal_item_in_dir(path)
+        .map_err(|e| CoreError::DirectoryUnavailable {
+            detail: e.to_string(),
+        })
+}
+
+/// 미리보기에 나온 파일의 실제 경로. 등록된 디렉터리 밖의 경로는 받지 않는다.
+fn registered_file(state: &AppState, path: &Path) -> CommandResult<PathBuf> {
+    let roots: Vec<PathBuf> = with_library(state, |library| {
+        Ok(library
+            .directories()
+            .into_iter()
+            .map(|view| view.directory.path)
+            .collect())
+    })?;
+    browse::locate(roots.iter().map(PathBuf::as_path), path)
+}
+
+/// 미리보기의 파일을 OS 기본 프로그램으로 연다. (FR-0004-23)
+#[tauri::command]
+fn file_open(app: AppHandle, state: State<'_, AppState>, path: PathBuf) -> CommandResult<()> {
+    let path = registered_file(&state, &path)?;
+    app.opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(|e| CoreError::DirectoryUnavailable {
+            detail: e.to_string(),
+        })
+}
+
+/// 미리보기의 파일을 OS 파일 탐색기에서 선택해 보여준다. (FR-0004-23)
+#[tauri::command]
+fn file_reveal(app: AppHandle, state: State<'_, AppState>, path: PathBuf) -> CommandResult<()> {
+    let path = registered_file(&state, &path)?;
     app.opener()
         .reveal_item_in_dir(path)
         .map_err(|e| CoreError::DirectoryUnavailable {
@@ -599,6 +633,8 @@ pub fn run() {
             browse_list,
             browse_open,
             browse_reveal,
+            file_open,
+            file_reveal,
             preset_list,
             preset_defaults,
             preset_save,

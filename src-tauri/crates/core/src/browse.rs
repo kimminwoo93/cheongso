@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
@@ -52,6 +52,43 @@ pub fn resolve(root: &Path, location: &[String]) -> Result<PathBuf, CoreError> {
         return Err(CoreError::OutsideDirectory);
     }
     Ok(resolved)
+}
+
+/// 절대 경로가 등록한 디렉터리(`roots`) 가운데 하나의 안에 있으면 실제 경로로 바꾼다.
+/// 어느 디렉터리에도 들지 않거나 심볼릭 링크로 벗어나면 거부한다. (FR-0004-23)
+pub fn locate<'a>(
+    roots: impl IntoIterator<Item = &'a Path>,
+    path: &Path,
+) -> Result<PathBuf, CoreError> {
+    let mut failure = CoreError::OutsideDirectory;
+    for root in roots {
+        let Ok(inside) = path.strip_prefix(root) else {
+            continue;
+        };
+        // 이름을 문자열로 바꾸지 않는다. 이름에 `\`가 든 파일도 열 수 있어야 한다.
+        if !inside
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        {
+            continue;
+        }
+        let inside_root = fs::canonicalize(root)
+            .map_err(unavailable)
+            .and_then(|root| {
+                let resolved = fs::canonicalize(root.join(inside)).map_err(unavailable)?;
+                if resolved.starts_with(&root) {
+                    Ok(resolved)
+                } else {
+                    Err(CoreError::OutsideDirectory)
+                }
+            });
+        match inside_root {
+            Ok(resolved) => return Ok(resolved),
+            // 겹쳐 등록한 디렉터리가 있으면 다른 쪽에서 찾을 수 있다.
+            Err(error) => failure = error,
+        }
+    }
+    Err(failure)
 }
 
 /// 폴더 하나의 항목을 읽는다. 정렬하지 않는다.
@@ -264,5 +301,67 @@ mod tests {
         list(&root, &[], &default_categories()).unwrap();
         list(&root, &location(&["문서"]), &default_categories()).unwrap();
         assert_eq!(snapshot(&root), before);
+    }
+
+    #[test]
+    fn locates_a_file_inside_a_registered_directory() {
+        let temp = tree();
+        let root = temp.path().join("root");
+        let other = temp.path().join("outside");
+        let file = root.join("문서/계약/a.hwp");
+
+        let found = locate([other.as_path(), root.as_path()], &file).unwrap();
+
+        assert_eq!(found, fs::canonicalize(&file).unwrap());
+    }
+
+    #[test]
+    fn refuses_a_path_outside_every_registered_directory() {
+        let temp = tree();
+        let root = temp.path().join("root");
+
+        let outside = locate([root.as_path()], &temp.path().join("outside/secret.txt"));
+        let climbing = locate([root.as_path()], &root.join("../outside/secret.txt"));
+
+        assert_eq!(outside, Err(CoreError::OutsideDirectory));
+        assert_eq!(climbing, Err(CoreError::OutsideDirectory));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_link_that_leaves_the_registered_directory() {
+        let temp = tree();
+        let root = temp.path().join("root");
+        std::os::unix::fs::symlink(temp.path().join("outside"), root.join("밖")).unwrap();
+
+        let escaped = locate([root.as_path()], &root.join("밖/secret.txt"));
+
+        assert_eq!(escaped, Err(CoreError::OutsideDirectory));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locates_a_file_whose_name_has_a_backslash() {
+        let temp = tree();
+        let root = temp.path().join("root");
+        let file = root.join("a\\b.txt");
+        fs::write(&file, "1").unwrap();
+
+        let found = locate([root.as_path()], &file).unwrap();
+
+        assert_eq!(found, fs::canonicalize(&file).unwrap());
+    }
+
+    #[test]
+    fn reports_a_file_that_is_no_longer_there() {
+        let temp = tree();
+        let root = temp.path().join("root");
+
+        let missing = locate([root.as_path()], &root.join("없음.txt"));
+
+        assert!(matches!(
+            missing,
+            Err(CoreError::DirectoryUnavailable { .. })
+        ));
     }
 }

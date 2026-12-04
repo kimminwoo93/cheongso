@@ -1,7 +1,7 @@
 // 정리 흐름: 살펴보기 → 미리보기 → 실행 → 결과.
 // docs/wireframes/SCR-03-plan-preview.md, SCR-04-run-progress-report.md
 
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import type {
   ClassifyMove,
@@ -377,6 +377,9 @@ const reviewCount = (directory: DirectoryPlan) =>
         (group) => group.needsReview && !group.included,
       ).length ?? 0);
 
+/** 파일을 열지 못했을 때 알릴 곳. */
+const FileError = createContext<(message: string | null) => void>(() => {});
+
 export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
   const [stage, setStage] = useState<Stage>({
     name: "working",
@@ -530,14 +533,16 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
         />
       )}
       {stage.name === "preview" && (
-        <Preview
-          plan={stage.plan}
-          busy={busy}
-          onEdit={(change) => void edit(stage.plan, change)}
-          onClose={() => close(stage.plan)}
-          onFindCross={() => void findCross(stage.plan)}
-          onExecute={() => void execute(stage.plan)}
-        />
+        <FileError.Provider value={setError}>
+          <Preview
+            plan={stage.plan}
+            busy={busy}
+            onEdit={(change) => void edit(stage.plan, change)}
+            onClose={() => close(stage.plan)}
+            onFindCross={() => void findCross(stage.plan)}
+            onExecute={() => void execute(stage.plan)}
+          />
+        </FileError.Provider>
       )}
       {stage.name === "result" && (
         <Result
@@ -1041,6 +1046,7 @@ function MoveRow(props: {
           </button>
         </form>
       )}
+      <FileLinks path={move.file.path} name={move.file.name} />
     </li>
   );
 }
@@ -1100,6 +1106,51 @@ function TaskSection(props: {
         </button>
       )}
     </section>
+  );
+}
+
+/** 지우거나 옮기기 전에 파일을 직접 확인한다. (FR-0004-23) */
+function FileLinks(props: { path: string; name: string }) {
+  const report = useContext(FileError);
+  // 미리보기를 떠난 뒤에 도착한 오류는 알리지 않는다. 실행 화면을 가리지 않게 한다.
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
+  const run = (action: () => Promise<void>) => {
+    report(null);
+    action().catch((e: unknown) => {
+      if (!shown.current) return;
+      report(
+        api.isApiError(e) && e.code === "directoryUnavailable"
+          ? t.fileUnavailable(e.detail)
+          : describeError(e),
+      );
+    });
+  };
+
+  return (
+    <span className="file-links">
+      <button
+        type="button"
+        className="link"
+        aria-label={t.openFileLabel(props.name)}
+        onClick={() => run(() => api.openFile(props.path))}
+      >
+        {t.openFile}
+      </button>
+      <button
+        type="button"
+        className="link"
+        aria-label={t.revealFileLabel(props.name)}
+        onClick={() => run(() => api.revealFile(props.path))}
+      >
+        {t.revealFile}
+      </button>
+    </span>
   );
 }
 
@@ -1163,6 +1214,7 @@ function GroupCard(props: {
                 )}
               </span>
               <span className="muted">{row.detail}</span>
+              <FileLinks path={row.path} name={row.name} />
             </li>
           );
         })}
