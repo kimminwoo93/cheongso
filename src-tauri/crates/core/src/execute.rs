@@ -71,7 +71,8 @@ pub fn count_changes(plan: &Plan) -> u64 {
             let moves = directory.moves().count();
             (duplicates.chain(versions).sum::<usize>() + moves) as u64
         })
-        .sum()
+        .sum::<u64>()
+        + plan.cross_removals().count() as u64
 }
 
 pub fn run(
@@ -144,7 +145,7 @@ impl<'a> Disposal<'a> {
 
 /// 계획의 변경을 차례로 수행한다. 취소로 멈췄으면 `true`.
 ///
-/// 디렉터리마다 중복 제거를 먼저, 파일 최신화를 다음에 한다. (PRD-0004 Q3)
+/// 디렉터리마다 중복 제거 → 파일 최신화 → 자동 분류 순으로 한다. (PRD-0006 Q1)
 fn apply(
     plan: &Plan,
     writer: &mut RunWriter<'_>,
@@ -160,19 +161,37 @@ fn apply(
         done: 0,
         total: count_changes(plan),
     };
-    for directory in active(plan) {
-        for (removal, group) in directory.duplicate_groups() {
-            // 남기기로 한 파일이 하나도 온전하지 않으면 이 그룹에서는 아무것도 제거하지 않는다.
-            let keep_intact = group
-                .files
-                .iter()
-                .any(|f| group.keep.contains(&f.path) && f.is_intact());
-            for file in group.removals() {
-                let disposal = Disposal::new(removal, &file.name);
-                if runner.remove(directory, Task::Dedupe, disposal, file, keep_intact)? {
-                    return Ok(true);
-                }
+    // 디렉터리 사이의 중복이 있으면 모든 디렉터리의 중복 제거를 먼저 하고, 이어서 디렉터리
+    // 사이의 중복을 치운다. 남기기로 한 파일이 다른 작업으로 옮겨지거나 이름이 바뀌기
+    // 전이어야 그 파일이 온전한지 확인할 수 있다. (FR-0004-06)
+    let cross_first = plan.cross.is_some();
+    if cross_first {
+        for directory in active(plan) {
+            if runner.dedupe(directory)? {
+                return Ok(true);
             }
+        }
+        for (directory, removal, group, file) in plan.cross_removals() {
+            // 남길 파일이 치울 파일과 같은 파일이면 사본이 아니다. 같은 네트워크 공유를 다른
+            // 이름으로 등록한 경우처럼, 경로만으로는 같은 파일인지 알 수 없을 때가 있다.
+            // 확인하지 못하면 같은 파일로 본다.
+            let independent =
+                |kept: &Path| !same_file::is_same_file(kept, &file.entry.path).unwrap_or(true);
+            let keep_intact = group.files.iter().any(|f| {
+                group.keep.contains(&f.entry.path)
+                    && f.entry.is_intact()
+                    && independent(&f.entry.path)
+            });
+            let disposal = Disposal::new(removal, &file.entry.name);
+            if runner.remove(directory, Task::Dedupe, disposal, &file.entry, keep_intact)? {
+                return Ok(true);
+            }
+        }
+    }
+
+    for directory in active(plan) {
+        if !cross_first && runner.dedupe(directory)? {
+            return Ok(true);
         }
 
         for (removal, group) in directory.version_groups() {
@@ -241,6 +260,24 @@ fn changed_since_scan(file: &FileEntry) -> Option<SkipReason> {
 }
 
 impl Runner<'_, '_> {
+    /// 디렉터리 하나의 중복 제거를 수행한다. 취소로 멈췄으면 `true`.
+    fn dedupe(&mut self, directory: &DirectoryPlan) -> Result<bool, CoreError> {
+        for (removal, group) in directory.duplicate_groups() {
+            // 남기기로 한 파일이 하나도 온전하지 않으면 이 그룹에서는 아무것도 제거하지 않는다.
+            let keep_intact = group
+                .files
+                .iter()
+                .any(|f| group.keep.contains(&f.path) && f.is_intact());
+            for file in group.removals() {
+                let disposal = Disposal::new(removal, &file.name);
+                if self.remove(directory, Task::Dedupe, disposal, file, keep_intact)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// 제거 대상 하나를 처리한다. 취소되어 처리하지 않았으면 `true`.
     fn remove(
         &mut self,
@@ -468,6 +505,7 @@ mod tests {
     use crate::model::Directory;
     use crate::plan::{self, PlanEdit, Target};
     use crate::preset;
+    use std::fs::File;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
@@ -953,6 +991,7 @@ mod tests {
             created_ms: 0,
             directories: Vec::new(),
             overlaps: Vec::new(),
+            cross: None,
         };
         let ids: Vec<String> = (0..102).map(|_| sandbox.run(&empty).run.id).collect();
         let history_dir = sandbox.temp.path().join("history");
@@ -1714,5 +1753,353 @@ mod tests {
         assert_eq!((first.done, first.total), (0, 3));
         let last = seen.last().unwrap();
         assert_eq!((last.done, last.total), (3, 3));
+    }
+
+    /// `one`(d1)과 `two`(d2). 두 곳에 같은 내용의 파일이 있고, d2 안에도 사본이 하나 더 있다.
+    struct Pair {
+        sandbox: Sandbox,
+        one: PathBuf,
+        two: PathBuf,
+    }
+
+    impl Pair {
+        fn new() -> Self {
+            let sandbox = Sandbox::empty();
+            let one = sandbox.root.with_file_name("one");
+            let two = sandbox.root.with_file_name("two");
+            for (dir, name, content) in [
+                (&one, "사진.jpg", "photo"),
+                (&one, "혼자.txt", "only here"),
+                (&two, "사진 사본.jpg", "photo"),
+                (&two, "사진 사본 (1).jpg", "photo"),
+                (&two, "다른.txt", "only there"),
+            ] {
+                fs::create_dir_all(dir).unwrap();
+                fs::write(dir.join(name), content).unwrap();
+            }
+            Self { sandbox, one, two }
+        }
+
+        fn targets(&self, change: impl Fn(&mut Preset)) -> Vec<Target> {
+            let mut preset = preset::built_ins().remove(0);
+            preset.classify = None;
+            change(&mut preset);
+            [("d1", &self.one), ("d2", &self.two)]
+                .into_iter()
+                .map(|(id, path)| Target {
+                    directory: Directory {
+                        id: id.into(),
+                        path: path.clone(),
+                        alias: id.into(),
+                        preset_id: Some(preset.id.clone()),
+                        include_subdirs: true,
+                    },
+                    preset: Some(preset.clone()),
+                })
+                .collect()
+        }
+
+        fn plan(&self, change: impl Fn(&mut Preset)) -> Plan {
+            let cache = HashCache::in_memory();
+            let job = Job::silent();
+            let mut plan = plan::create(&self.targets(change), &cache, &job).unwrap();
+            plan.find_cross(&cache, &job).unwrap();
+            plan
+        }
+
+        fn names(dir: &Path) -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    #[test]
+    fn duplicates_across_directories_keep_the_copy_in_the_first_directory() {
+        let pair = Pair::new();
+        let plan = pair.plan(|_| {});
+
+        let groups = &plan.cross.as_ref().unwrap().groups;
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].keep, [pair.one.join("사진.jpg")]);
+        // d2 안의 사본 하나는 d2의 중복 제거가, 남은 하나는 디렉터리 사이의 중복이 치운다.
+        assert_eq!(groups[0].files.len(), 2);
+        assert_eq!(count_changes(&plan), 2);
+
+        let report = pair.sandbox.run(&plan);
+
+        assert!(report.problems.is_empty(), "{:?}", report.problems);
+        assert_eq!(Pair::names(&pair.one), ["사진.jpg", "혼자.txt"]);
+        assert_eq!(Pair::names(&pair.two), ["다른.txt"]);
+        // 치운 파일은 그 파일이 있던 디렉터리의 변경으로 기록한다.
+        let d2 = &report.run.directories[1];
+        assert_eq!((d2.directory_id.as_str(), d2.summary.done), ("d2", 2));
+        assert_eq!(report.run.directories[0].summary.done, 0);
+    }
+
+    #[test]
+    fn cross_duplicates_go_to_the_archive_of_their_own_directory_and_come_back() {
+        let pair = Pair::new();
+        let plan = pair.plan(|preset| preset.dedupe.as_mut().unwrap().removal = archive());
+
+        let report = pair.sandbox.run(&plan);
+
+        assert_eq!(Pair::names(&pair.one), ["사진.jpg", "혼자.txt"]);
+        assert_eq!(Pair::names(&pair.two), ["_중복", "다른.txt"]);
+        assert_eq!(Pair::names(&pair.two.join("_중복")).len(), 2);
+
+        pair.sandbox
+            .history
+            .undo(&report.run.id, None, &Job::silent())
+            .unwrap();
+        assert_eq!(
+            Pair::names(&pair.two),
+            ["다른.txt", "사진 사본 (1).jpg", "사진 사본.jpg"]
+        );
+    }
+
+    #[test]
+    fn a_cross_duplicate_stays_when_the_kept_copy_changed() {
+        let pair = Pair::new();
+        let plan = pair.plan(|_| {});
+        fs::write(pair.one.join("사진.jpg"), "edited after the scan").unwrap();
+
+        let report = pair.sandbox.run(&plan);
+
+        // d2 안의 사본 하나는 d2에 남는 파일을 근거로 치운다. 그 남는 파일은 치우지 않는다.
+        assert_eq!(Pair::names(&pair.two).len(), 2);
+        assert_eq!(report.problems.len(), 1);
+        assert_eq!(
+            report.problems[0].result,
+            Outcome::Skipped {
+                reason: SkipReason::KeepChanged
+            }
+        );
+    }
+
+    #[test]
+    fn the_kept_copy_can_be_moved_to_the_other_directory() {
+        let pair = Pair::new();
+        let mut plan = pair.plan(|_| {});
+        let group = plan.cross.as_ref().unwrap().groups[0].clone();
+        let other = group.removals().next().unwrap().entry.path.clone();
+        plan.apply(PlanEdit::CrossKeep {
+            group_id: group.id.clone(),
+            keep: vec![other.clone()],
+        })
+        .unwrap();
+
+        pair.sandbox.run(&plan);
+
+        assert_eq!(Pair::names(&pair.one), ["혼자.txt"]);
+        assert!(other.exists());
+
+        let nothing = PlanEdit::CrossKeep {
+            group_id: group.id,
+            keep: Vec::new(),
+        };
+        assert_eq!(plan.apply(nothing), Err(CoreError::InvalidEdit));
+    }
+
+    #[test]
+    fn an_excluded_cross_group_changes_nothing() {
+        let pair = Pair::new();
+        let mut plan = pair.plan(|_| {});
+        let group_id = plan.cross.as_ref().unwrap().groups[0].id.clone();
+        plan.apply(PlanEdit::CrossGroup {
+            group_id,
+            included: false,
+        })
+        .unwrap();
+
+        pair.sandbox.run(&plan);
+
+        // d2 안의 중복 제거만 수행된다.
+        assert_eq!(Pair::names(&pair.one), ["사진.jpg", "혼자.txt"]);
+        assert_eq!(Pair::names(&pair.two).len(), 2);
+    }
+
+    #[test]
+    fn editing_dedupe_inside_a_directory_discards_the_cross_result() {
+        let pair = Pair::new();
+        for edit in [
+            PlanEdit::Directory {
+                directory_id: "d1".into(),
+                included: false,
+            },
+            PlanEdit::Task {
+                directory_id: "d2".into(),
+                task: Task::Dedupe,
+                included: false,
+            },
+        ] {
+            let mut plan = pair.plan(|_| {});
+            plan.apply(edit).unwrap();
+            assert_eq!(plan.cross, None);
+            assert_eq!(plan.cross_removals().count(), 0);
+        }
+        let mut plan = pair.plan(|_| {});
+        let group_id = plan.directories[1].dedupe.as_ref().unwrap().groups[0]
+            .id
+            .clone();
+        plan.apply(PlanEdit::Group {
+            directory_id: "d2".into(),
+            task: Task::Dedupe,
+            group_id,
+            included: false,
+        })
+        .unwrap();
+        assert_eq!(plan.cross, None);
+    }
+
+    #[test]
+    fn a_file_seen_through_two_nested_directories_is_not_its_own_duplicate() {
+        let pair = Pair::new();
+        let mut targets = pair.targets(|_| {});
+        // d2를 d1 안의 폴더로 바꾼다. d1은 하위 폴더까지 다루므로 같은 파일을 둘 다 본다.
+        let inner = pair.one.join("안");
+        fs::create_dir(&inner).unwrap();
+        fs::write(inner.join("메모.txt"), "nested once").unwrap();
+        targets[1].directory.path = inner;
+        let cache = HashCache::in_memory();
+        let job = Job::silent();
+        let mut plan = plan::create(&targets, &cache, &job).unwrap();
+
+        plan.find_cross(&cache, &job).unwrap();
+
+        assert_eq!(plan.cross.as_ref().unwrap().groups, []);
+        assert_eq!(count_changes(&plan), 0);
+    }
+
+    #[test]
+    fn files_removed_as_cross_duplicates_are_not_planned_by_later_tasks() {
+        let pair = Pair::new();
+        fs::write(pair.two.join("보고서.pdf"), "report").unwrap();
+        fs::write(pair.one.join("보고서 원본.pdf"), "report").unwrap();
+        let cache = HashCache::in_memory();
+        let job = Job::silent();
+        let mut targets = pair.targets(|preset| {
+            *preset = preset::built_ins().remove(0);
+        });
+        for target in &mut targets {
+            target.directory.include_subdirs = false;
+        }
+        let mut plan = plan::create(&targets, &cache, &job).unwrap();
+        let moving = |plan: &Plan| -> Vec<String> {
+            plan.directories[1]
+                .moves()
+                .map(|(_, item)| item.file.name.clone())
+                .collect()
+        };
+        assert!(moving(&plan).contains(&"보고서.pdf".to_string()));
+
+        plan.find_cross(&cache, &job).unwrap();
+
+        assert!(!moving(&plan).contains(&"보고서.pdf".to_string()));
+    }
+
+    #[test]
+    fn cross_duplicates_need_two_directories_with_dedupe() {
+        let sandbox = Sandbox::new();
+        let mut plan = sandbox.plan(Removal::Trash);
+
+        let result = plan.find_cross(&HashCache::in_memory(), &Job::silent());
+
+        assert_eq!(result, Err(CoreError::InvalidEdit));
+        assert_eq!(plan.cross, None);
+    }
+
+    #[test]
+    fn a_copy_in_another_directorys_archive_is_never_the_one_to_keep() {
+        let pair = Pair::new();
+        // d1이 d2의 보관 폴더다. 거기에 예전에 보관한 사본이 있고, d2에 원본이 살아 있다.
+        let archive_dir = pair.two.join("_중복");
+        fs::create_dir(&archive_dir).unwrap();
+        fs::write(archive_dir.join("원본.bin"), "precious").unwrap();
+        fs::write(pair.two.join("원본.bin"), "precious").unwrap();
+        let mut targets =
+            pair.targets(|preset| preset.dedupe.as_mut().unwrap().removal = archive());
+        targets[0].directory.path = archive_dir;
+        let cache = HashCache::in_memory();
+        let job = Job::silent();
+        let mut plan = plan::create(&targets, &cache, &job).unwrap();
+
+        plan.find_cross(&cache, &job).unwrap();
+        pair.sandbox.run(&plan);
+
+        assert_eq!(plan.cross.as_ref().unwrap().groups, []);
+        assert!(pair.two.join("원본.bin").exists());
+    }
+
+    #[test]
+    fn a_file_the_outer_directory_already_removes_is_not_planned_twice() {
+        let pair = Pair::new();
+        // d2를 d1 안의 폴더로 둔다. d1의 중복 제거가 안쪽 사본을 치운다.
+        let inner = pair.one.join("안");
+        fs::create_dir(&inner).unwrap();
+        fs::write(inner.join("사진 복사.jpg"), "photo").unwrap();
+        let mut targets = pair.targets(|_| {});
+        targets[1].directory.path = inner;
+        let cache = HashCache::in_memory();
+        let job = Job::silent();
+        let mut plan = plan::create(&targets, &cache, &job).unwrap();
+        assert_eq!(count_changes(&plan), 1);
+
+        plan.find_cross(&cache, &job).unwrap();
+
+        assert_eq!(plan.cross.as_ref().unwrap().groups, []);
+        assert_eq!(count_changes(&plan), 1);
+        assert!(pair.sandbox.run(&plan).problems.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_file_that_is_the_same_file_as_the_removal_does_not_count_as_a_copy() {
+        let pair = Pair::new();
+        let kept = pair.one.join("문서.txt");
+        let other = pair.two.join("문서.txt");
+        for path in [&kept, &other] {
+            fs::write(path, "the only content").unwrap();
+            let file = File::options().write(true).open(path).unwrap();
+            file.set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000),
+            )
+            .unwrap();
+        }
+        let plan = pair.plan(|_| {});
+        assert_eq!(plan.cross.as_ref().unwrap().groups.len(), 2);
+        // 스캔 뒤에 두 경로가 한 파일을 가리키게 된다. 크기와 수정 시각은 그대로다.
+        fs::remove_file(&other).unwrap();
+        fs::hard_link(&kept, &other).unwrap();
+
+        let report = pair.sandbox.run(&plan);
+
+        assert!(kept.exists() && other.exists());
+        assert!(report.problems.iter().any(|entry| {
+            entry.result
+                == Outcome::Skipped {
+                    reason: SkipReason::KeepChanged,
+                }
+        }));
+    }
+
+    #[test]
+    fn a_failed_edit_still_discards_the_cross_result() {
+        let pair = Pair::new();
+        let mut plan = pair.plan(|_| {});
+
+        let unknown_group = PlanEdit::Group {
+            directory_id: "d2".into(),
+            task: Task::Dedupe,
+            group_id: "nope".into(),
+            included: false,
+        };
+
+        assert_eq!(plan.apply(unknown_group), Err(CoreError::InvalidEdit));
+        assert_eq!(plan.cross, None);
     }
 }

@@ -16,7 +16,8 @@ use crate::hash_cache::HashCache;
 use crate::history::Task;
 use crate::job::Job;
 use crate::model::{
-    ClassifySettings, DedupeSettings, Directory, Preset, Removal, VersionRemoval, VersionSettings,
+    ClassifySettings, DedupeKeep, DedupeSettings, Directory, Preset, Removal, VersionRemoval,
+    VersionSettings,
 };
 use crate::scan::{self, FileEntry};
 use crate::tasks::classify::{self, Carried, ClassifyMove, ClassifyPlan, Comparisons, Override};
@@ -31,6 +32,43 @@ pub struct Plan {
     pub directories: Vec<DirectoryPlan>,
     /// 함께 정리하는 디렉터리 가운데 한쪽이 다른 쪽을 포함하는 쌍. (FR-0006-06)
     pub overlaps: Vec<Overlap>,
+    /// 디렉터리 사이의 중복. 사용자가 찾으라고 했을 때만 있다. (FR-0004-06)
+    pub cross: Option<CrossPlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossPlan {
+    pub groups: Vec<CrossGroup>,
+}
+
+/// 서로 다른 디렉터리에 있는, 내용이 같은 파일들.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossGroup {
+    pub id: String,
+    pub size: u64,
+    pub files: Vec<CrossFile>,
+    /// 남길 파일의 경로. 항상 하나 이상이다.
+    pub keep: Vec<PathBuf>,
+    pub included: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossFile {
+    /// 이 파일을 다루는 디렉터리. 제거할 때 그 디렉터리의 중복 처리 방식을 따른다.
+    pub directory_id: String,
+    #[serde(flatten)]
+    pub entry: FileEntry,
+}
+
+impl CrossGroup {
+    pub fn removals(&self) -> impl Iterator<Item = &CrossFile> {
+        self.files
+            .iter()
+            .filter(|f| !self.keep.contains(&f.entry.path))
+    }
 }
 
 /// `outer`가 하위 폴더까지 다루는데 `inner`가 그 안에 있다. 같은 파일이 두 계획에 들어간다.
@@ -56,6 +94,9 @@ pub struct DirectoryPlan {
     pub dedupe: Option<DedupePlan>,
     pub versions: Option<VersionPlan>,
     pub classify: Option<ClassifyPlan>,
+    /// 디렉터리 사이의 중복으로 이 디렉터리에서 치우기로 한 파일. 뒤 작업의 대상에서 뺀다.
+    #[serde(skip)]
+    cross_removed: HashSet<PathBuf>,
     /// 앞 작업의 편집에 맞춰 뒤 작업을 다시 계산하는 데 쓰는 스캔 결과. UI로 보내지 않는다.
     #[serde(skip)]
     context: Option<Context>,
@@ -71,6 +112,10 @@ struct Context {
     classify: Option<ClassifySettings>,
     /// 분류 중 만난 같은 내용의 파일을 처리하는 방식. 프리셋의 중복 제거 설정을 따른다.
     duplicates: Option<Removal>,
+    /// 중복으로 다루는 가장 작은 크기. 프리셋의 중복 제거 설정을 따른다.
+    min_dedupe_bytes: u64,
+    /// 이 디렉터리의 보관 폴더들. 스캔에서 건너뛴다.
+    archive_roots: Vec<PathBuf>,
     /// 사용자가 버전 그룹에 한 편집. 그룹 ID로 찾는다. 계획을 다시 계산해도 남는다.
     version_edits: HashMap<String, VersionEdit>,
     /// 사용자가 분류 항목에 한 편집. 파일 경로로 찾는다. 항목이 계획에서 빠졌다가
@@ -162,6 +207,13 @@ pub enum PlanEdit {
         group_id: String,
         keep: Vec<PathBuf>,
     },
+    /// 디렉터리 사이의 중복 그룹 하나를 제외하거나 다시 포함한다. (FR-0004-06)
+    CrossGroup { group_id: String, included: bool },
+    /// 디렉터리 사이의 중복 그룹에서 남길 파일을 바꾼다.
+    CrossKeep {
+        group_id: String,
+        keep: Vec<PathBuf>,
+    },
     /// 작업 하나를 통째로 제외하거나 다시 포함한다. (FR-0006-11)
     Task {
         directory_id: String,
@@ -214,6 +266,7 @@ pub fn create(targets: &[Target], cache: &HashCache, job: &Job) -> Result<Plan, 
         created_ms: scan::now_ms(),
         overlaps: overlaps(targets, &directories),
         directories,
+        cross: None,
     })
 }
 
@@ -301,6 +354,8 @@ fn plan_directory(
         versions: preset.versions.clone(),
         classify: preset.classify.clone(),
         duplicates: preset.dedupe.as_ref().map(|dedupe| dedupe.removal.clone()),
+        min_dedupe_bytes: preset.dedupe.as_ref().map_or(0, |d| d.min_size_bytes),
+        archive_roots: skip_dirs,
         version_edits: HashMap::new(),
         overrides: HashMap::new(),
     });
@@ -321,6 +376,7 @@ impl DirectoryPlan {
             dedupe: None,
             versions: None,
             classify: None,
+            cross_removed: HashSet::new(),
             context: None,
         }
     }
@@ -331,6 +387,15 @@ impl DirectoryPlan {
             included: false,
             ..Self::blank(directory)
         }
+    }
+
+    /// 디렉터리 사이의 중복 탐지에 참여하면 그 스캔 결과: 실행에 포함되어 있고 중복 제거가
+    /// 켜져 있어야 한다.
+    fn cross_context(&self) -> Option<&Context> {
+        let joins = self.included && self.skipped.is_none() && self.dedupe.is_some();
+        self.context
+            .as_ref()
+            .filter(|_| joins && self.runs(Task::Dedupe))
     }
 
     /// 이번 실행에서 이 작업을 수행하는가.
@@ -380,6 +445,7 @@ impl DirectoryPlan {
             .duplicate_groups()
             .flat_map(|(_, group)| group.removals())
             .map(|file| file.path.as_path())
+            .chain(self.cross_removed.iter().map(PathBuf::as_path))
             .collect();
         let remaining = context
             .files
@@ -445,7 +511,10 @@ impl DirectoryPlan {
                 group.removals().chain(renamed)
             })
             .map(|file| file.entry.path.as_path());
-        let handled: HashSet<&Path> = duplicates.chain(versions).collect();
+        let handled: HashSet<&Path> = duplicates
+            .chain(versions)
+            .chain(self.cross_removed.iter().map(PathBuf::as_path))
+            .collect();
         let remaining = context
             .files
             .iter()
@@ -495,7 +564,61 @@ fn archive_roots(root: &Path, folder: &str) -> Vec<PathBuf> {
 
 impl Plan {
     pub fn apply(&mut self, edit: PlanEdit) -> Result<(), CoreError> {
+        // 디렉터리 안의 중복 제거가 달라지면 디렉터리 사이의 중복은 근거가 달라진다.
+        // 낡은 결과로 파일을 치우지 않도록 버리고, 사용자가 다시 찾게 한다. 편집이 도중에
+        // 실패해도 버린다.
+        let stales_cross = matches!(
+            &edit,
+            PlanEdit::Directory { .. }
+                | PlanEdit::Group {
+                    task: Task::Dedupe,
+                    ..
+                }
+                | PlanEdit::Keep {
+                    task: Task::Dedupe,
+                    ..
+                }
+                | PlanEdit::Task {
+                    task: Task::Dedupe,
+                    ..
+                }
+        );
+        let known = self
+            .directory_of(&edit)
+            .is_none_or(|id| self.directories.iter().any(|d| d.directory_id == id));
+        let dropped = stales_cross && known && self.cross.take().is_some();
+        let applied = self.edit(edit);
+        if dropped {
+            self.sync_cross()?;
+        }
+        applied
+    }
+
+    /// 편집이 가리키는 디렉터리.
+    fn directory_of<'a>(&self, edit: &'a PlanEdit) -> Option<&'a str> {
         match edit {
+            PlanEdit::Directory { directory_id, .. }
+            | PlanEdit::Group { directory_id, .. }
+            | PlanEdit::Keep { directory_id, .. }
+            | PlanEdit::Task { directory_id, .. }
+            | PlanEdit::Move { directory_id, .. }
+            | PlanEdit::Target { directory_id, .. } => Some(directory_id),
+            PlanEdit::CrossGroup { .. } | PlanEdit::CrossKeep { .. } => None,
+        }
+    }
+
+    fn edit(&mut self, edit: PlanEdit) -> Result<(), CoreError> {
+        match edit {
+            PlanEdit::CrossGroup { group_id, included } => {
+                self.cross_mut(&group_id)?.included = included;
+                self.sync_cross()?;
+            }
+            PlanEdit::CrossKeep { group_id, keep } => {
+                let group = self.cross_mut(&group_id)?;
+                let members = group.files.iter().map(|f| &f.entry.path);
+                group.keep = checked_keep(members, keep)?;
+                self.sync_cross()?;
+            }
             PlanEdit::Directory {
                 directory_id,
                 included,
@@ -602,6 +725,144 @@ impl Plan {
                 item.custom_folder = true;
                 directory.remember_move(&move_id)?.folder = Some(folder);
                 directory.resolve_classify()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn cross_mut(&mut self, group_id: &str) -> Result<&mut CrossGroup, CoreError> {
+        self.cross
+            .as_mut()
+            .and_then(|plan| plan.groups.iter_mut().find(|g| g.id == group_id))
+            .ok_or(CoreError::InvalidEdit)
+    }
+
+    /// 디렉터리 사이의 중복을 찾는다. 파일을 변경하지 않는다. (FR-0004-06)
+    ///
+    /// 대상은 실행에 포함되어 있고 중복 제거가 켜진 디렉터리들이다. 각 디렉터리 안의
+    /// 중복 제거가 치우고 남길 파일끼리 비교한다. 기본으로 계획의 앞쪽 디렉터리에 있는
+    /// 파일을 남긴다.
+    pub fn find_cross(&mut self, cache: &HashCache, job: &Job) -> Result<(), CoreError> {
+        // 어느 디렉터리든 그 안의 중복 제거가 치울 파일은 비교하지 않는다. 포함 관계인
+        // 디렉터리에서는 바깥 디렉터리가 치우는 파일이 안쪽 디렉터리에도 보인다.
+        let removed: HashSet<&Path> = self
+            .directories
+            .iter()
+            .filter(|directory| directory.cross_context().is_some())
+            .flat_map(|directory| directory.duplicate_groups())
+            .flat_map(|(_, group)| group.removals())
+            .map(|file| file.path.as_path())
+            .collect();
+        // 다른 디렉터리의 보관 폴더가 대상 디렉터리로 등록되어 있을 수 있다. 보관된 사본을
+        // 남기고 원본을 치우는 일이 없도록, 보관 폴더 안의 파일은 비교하지 않는다. (FR-0003-21)
+        let archives: Vec<&Path> = self
+            .directories
+            .iter()
+            .filter_map(|directory| directory.context.as_ref())
+            .flat_map(|context| context.archive_roots.iter().map(PathBuf::as_path))
+            .collect();
+        let mut owner: HashMap<PathBuf, usize> = HashMap::new();
+        let mut files = Vec::new();
+        let mut joined = 0;
+        for (index, directory) in self.directories.iter().enumerate() {
+            let Some(context) = directory.cross_context() else {
+                continue;
+            };
+            joined += 1;
+            for file in &context.files {
+                // 포함 관계인 디렉터리들에는 같은 파일이 두 번 들어 있다. 한 번만 넣지 않으면
+                // 파일이 자기 자신의 중복으로 잡힌다.
+                if file.size >= context.min_dedupe_bytes
+                    && !removed.contains(file.path.as_path())
+                    && !archives.iter().any(|root| file.path.starts_with(root))
+                    && !owner.contains_key(&file.path)
+                {
+                    owner.insert(file.path.clone(), index);
+                    files.push(file.clone());
+                }
+            }
+        }
+        if joined < 2 {
+            return Err(CoreError::InvalidEdit);
+        }
+
+        let settings = DedupeSettings {
+            keep: DedupeKeep::Oldest,
+            min_size_bytes: 0,
+            removal: Removal::Trash,
+        };
+        let found = dedupe::find(&files, &settings, Path::new(""), cache, job, "")?;
+        cache.save();
+        let groups = found
+            .into_iter()
+            .filter_map(|group| {
+                let first = group.files.iter().map(|f| owner[&f.path]).min()?;
+                let keep: Vec<PathBuf> = group
+                    .files
+                    .iter()
+                    .filter(|f| owner[&f.path] == first)
+                    .map(|f| f.path.clone())
+                    .collect();
+                // 모두 한 디렉터리에 있으면 그 디렉터리의 중복 제거가 다룰 일이다.
+                if keep.len() == group.files.len() {
+                    return None;
+                }
+                let files = group
+                    .files
+                    .into_iter()
+                    .map(|entry| CrossFile {
+                        directory_id: self.directories[owner[&entry.path]].directory_id.clone(),
+                        entry,
+                    })
+                    .collect();
+                Some(CrossGroup {
+                    id: group.id,
+                    size: group.size,
+                    files,
+                    keep,
+                    included: true,
+                })
+            })
+            .collect();
+        self.cross = Some(CrossPlan { groups });
+        self.sync_cross()
+    }
+
+    /// 디렉터리 사이의 중복으로 치울 파일과, 그 파일을 다루는 디렉터리·처리 방식.
+    /// 그룹마다 남기기로 한 파일이 온전한지 실행 직전에 확인할 수 있게 그룹도 함께 준다.
+    pub fn cross_removals(
+        &self,
+    ) -> impl Iterator<Item = (&DirectoryPlan, &Removal, &CrossGroup, &CrossFile)> {
+        self.cross
+            .iter()
+            .flat_map(|plan| plan.groups.iter().filter(|group| group.included))
+            .flat_map(|group| group.removals().map(move |file| (group, file)))
+            .filter_map(|(group, file)| {
+                let directory = self
+                    .directories
+                    .iter()
+                    .find(|d| d.directory_id == file.directory_id)?;
+                directory.cross_context()?;
+                let removal = &directory.dedupe.as_ref()?.removal;
+                Some((directory, removal, group, file))
+            })
+    }
+
+    /// 디렉터리 사이의 중복이 바뀐 뒤, 치울 파일을 각 디렉터리의 뒤 작업에서 뺀다.
+    fn sync_cross(&mut self) -> Result<(), CoreError> {
+        let mut removed: HashMap<String, HashSet<PathBuf>> = HashMap::new();
+        for (directory, _, _, file) in self.cross_removals() {
+            removed
+                .entry(directory.directory_id.clone())
+                .or_default()
+                .insert(file.entry.path.clone());
+        }
+        for directory in &mut self.directories {
+            let now = removed.remove(&directory.directory_id).unwrap_or_default();
+            if now != directory.cross_removed {
+                directory.cross_removed = now;
+                directory.plan_versions();
+                directory.plan_classify(&Job::silent())?;
             }
         }
         Ok(())

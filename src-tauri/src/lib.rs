@@ -286,6 +286,30 @@ async fn plan_update(app: AppHandle, plan_id: String, edit: PlanEdit) -> Command
     .await
 }
 
+/// 계획의 디렉터리들 사이에서 중복을 찾아 계획에 더한다. 파일을 변경하지 않는다.
+#[tauri::command]
+async fn plan_cross(
+    app: AppHandle,
+    plan_id: String,
+    on_progress: Channel<Progress>,
+) -> CommandResult<Plan> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let (_guard, job) = state.jobs.start(on_progress)?;
+        // 내용을 비교하는 동안 다른 커맨드가 막히지 않도록 계획을 꺼내서 작업한다.
+        let cache = HashCache::load(state.data_dir.clone()?.join("hash-cache.json"));
+        let mut plan = state
+            .plans()
+            .remove(&plan_id)
+            .ok_or(CoreError::PlanNotFound)?;
+        let found = plan.find_cross(&cache, &job);
+        // 취소하거나 실패해도 미리보기는 그대로 이어 간다.
+        state.plans().insert(plan_id, plan.clone());
+        found.map(|()| plan)
+    })
+    .await
+}
+
 #[tauri::command]
 fn plan_discard(state: State<'_, AppState>, plan_id: String) {
     state.plans().remove(&plan_id);
@@ -584,6 +608,7 @@ pub fn run() {
             preset_import,
             plan_create,
             plan_update,
+            plan_cross,
             plan_discard,
             plan_execute,
             report_save,

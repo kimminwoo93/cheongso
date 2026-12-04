@@ -485,6 +485,7 @@ dependencies = [
  "blake3",
  "chrono",
  "rayon",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",

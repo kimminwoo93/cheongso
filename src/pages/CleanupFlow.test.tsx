@@ -28,6 +28,7 @@ vi.mock("../api", async (importOriginal) => ({
   executePlan: vi.fn(),
   cancelJob: vi.fn(),
   undoRun: vi.fn(),
+  findCrossDuplicates: vi.fn(),
   historyEntries: vi.fn(),
   saveReport: vi.fn(),
 }));
@@ -74,6 +75,7 @@ function plan(change: Partial<Plan["directories"][number]> = {}): Plan {
       },
     ],
     overlaps: [],
+    cross: null,
   };
 }
 
@@ -656,6 +658,7 @@ function batchPlan(): Plan {
       },
     ],
     overlaps: [],
+    cross: null,
   };
 }
 
@@ -967,4 +970,148 @@ test("포함 관계 경고는 한쪽을 제외하면 사라진다", async () => 
 
   await screen.findByRole("region", { name: "다운로드" });
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+/** 중복 제거를 하는 디렉터리 둘. 작업 폴더는 보관 폴더로 옮긴다. */
+function twoDedupes(): Plan {
+  const [downloads] = plan().directories;
+  return {
+    id: "plan1",
+    createdMs: 0,
+    directories: [
+      downloads,
+      {
+        ...downloads,
+        directoryId: "d2",
+        alias: "작업 폴더",
+        path: "/data/work",
+        dedupe: { removal: { kind: "archive", folder: "_중복" }, groups: [] },
+      },
+    ],
+    overlaps: [],
+    cross: null,
+  };
+}
+
+function withCross(): Plan {
+  return {
+    ...twoDedupes(),
+    cross: {
+      groups: [
+        {
+          id: "x1",
+          size: 2048,
+          files: [
+            { ...file("사진.jpg"), directoryId: "d1" },
+            {
+              ...file("사본.jpg"),
+              path: "/data/work/sub/사본.jpg",
+              size: 2048,
+              directoryId: "d2",
+            },
+          ],
+          keep: ["/data/dl/사진.jpg"],
+          included: true,
+        },
+      ],
+    },
+  };
+}
+
+const showTwo = () =>
+  render(
+    <CleanupFlow
+      directoryIds={["d1", "d2"]}
+      onClose={onClose}
+      onShowHistory={onShowHistory}
+    />,
+  );
+
+test("중복 제거를 하는 디렉터리가 둘 이상이면 디렉터리 사이의 중복을 찾을 수 있다", async () => {
+  mock.createPlan.mockResolvedValue(twoDedupes());
+  mock.findCrossDuplicates.mockResolvedValue(withCross());
+  showTwo();
+
+  fireEvent.click(
+    await screen.findByRole("button", { name: "디렉터리 사이의 중복 찾기" }),
+  );
+
+  const cross = await screen.findByRole("region", {
+    name: "디렉터리 사이의 중복",
+  });
+  expect(mock.findCrossDuplicates).toHaveBeenCalledWith(
+    "plan1",
+    expect.any(Function),
+  );
+  // 어느 디렉터리의 파일인지 보이고, 치우는 파일은 그 디렉터리의 방식을 따른다.
+  expect(within(cross).getByText("다운로드/사진.jpg")).toBeTruthy();
+  expect(within(cross).getByText("작업 폴더/sub/사본.jpg")).toBeTruthy();
+  expect(within(cross).getByText("보관")).toBeTruthy();
+  // 다운로드의 2건에 디렉터리 사이의 1건을 더한다. 보관은 확보 용량에 넣지 않는다.
+  expect(screen.getByText("3건 · 2.0KB 확보 예상")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /중복 찾기/ })).toBeNull();
+});
+
+test("디렉터리 사이의 중복 그룹을 제외하거나 남길 파일을 바꾼다", async () => {
+  mock.createPlan.mockResolvedValue(withCross());
+  mock.updatePlan.mockResolvedValue(withCross());
+  showTwo();
+  const cross = await screen.findByRole("region", {
+    name: "디렉터리 사이의 중복",
+  });
+
+  fireEvent.click(
+    within(cross).getByRole("checkbox", { name: "사진.jpg 그룹 정리" }),
+  );
+  expect(mock.updatePlan).toHaveBeenCalledWith("plan1", {
+    kind: "crossGroup",
+    groupId: "x1",
+    included: false,
+  });
+
+  await waitFor(() =>
+    expect(
+      within(cross)
+        .getByRole("checkbox", { name: "작업 폴더/sub/사본.jpg 남기기" })
+        .matches(":disabled"),
+    ).toBe(false),
+  );
+  fireEvent.click(
+    within(cross).getByRole("checkbox", {
+      name: "작업 폴더/sub/사본.jpg 남기기",
+    }),
+  );
+  expect(mock.updatePlan).toHaveBeenLastCalledWith("plan1", {
+    kind: "crossKeep",
+    groupId: "x1",
+    keep: ["/data/dl/사진.jpg", "/data/work/sub/사본.jpg"],
+  });
+});
+
+test("디렉터리 사이의 중복 찾기를 취소하면 미리보기로 돌아온다", async () => {
+  mock.createPlan.mockResolvedValue(twoDedupes());
+  mock.findCrossDuplicates.mockRejectedValue({ code: "cancelled" });
+  showTwo();
+
+  fireEvent.click(
+    await screen.findByRole("button", { name: "디렉터리 사이의 중복 찾기" }),
+  );
+
+  expect(
+    await screen.findByRole("button", { name: "디렉터리 사이의 중복 찾기" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+test("중복 제거를 하는 디렉터리가 하나뿐이면 디렉터리 사이의 중복을 묻지 않는다", async () => {
+  const one = twoDedupes();
+  one.directories[1].excludedTasks = ["dedupe"];
+  mock.createPlan.mockResolvedValue(one);
+  showTwo();
+
+  await screen.findByRole("region", { name: "다운로드" });
+  expect(
+    screen.queryByRole("region", { name: "디렉터리 사이의 중복" }),
+  ).toBeNull();
 });

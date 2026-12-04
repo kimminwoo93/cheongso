@@ -165,6 +165,7 @@ type Plan = {
   createdMs: number;
   directories: DirectoryPlan[];
   overlaps: { outer: string; inner: string }[]; // 함께 고른 디렉터리 중 포함 관계인 쌍 (FR-0006-06)
+  cross: { groups: CrossGroup[] } | null; // 디렉터리 사이의 중복. 찾으라고 하기 전에는 null (FR-0004-06)
 };
 
 type DirectoryPlan = {
@@ -244,6 +245,8 @@ type PlanEdit =
       groupId: string;
       keep: string[];
     }
+  | { kind: "crossGroup"; groupId: string; included: boolean }
+  | { kind: "crossKeep"; groupId: string; keep: string[] }
   | { kind: "task"; directoryId: string; task: Task; included: boolean }
   | { kind: "move"; directoryId: string; moveId: string; included: boolean }
   | { kind: "target"; directoryId: string; moveId: string; folder: string };

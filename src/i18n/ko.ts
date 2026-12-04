@@ -66,6 +66,16 @@ export const ko = {
     overlap: (outer: string, inner: string) =>
       `${outer} 안에 ${inner}이(가) 있습니다. 같은 파일이 두 계획에 들어 있을 수 있습니다. 먼저 처리되어 달라진 파일은 건너뜁니다.`,
     taskCount: (title: string, count: string) => `${title} ${count}`,
+    crossTitle: "디렉터리 사이의 중복",
+    crossHint:
+      "서로 다른 디렉터리에 같은 내용의 파일이 있는지 찾습니다. 각 디렉터리 안의 중복 제거가 남기는 파일끼리 비교합니다.",
+    crossFind: "디렉터리 사이의 중복 찾기",
+    crossNone: "디렉터리 사이에 중복이 없습니다.",
+    crossSummary: (count: string) =>
+      `${count}개 파일을 정리합니다. 위쪽 디렉터리의 파일을 남기고, 치우는 파일은 그 파일이 있던 디렉터리의 중복 처리 방식을 따릅니다.`,
+    crossStale:
+      "디렉터리를 제외하거나 중복 제거를 고치면 이 결과는 지워집니다. 그때는 다시 찾아 주세요.",
+    crossSearching: "디렉터리 사이의 중복을 찾는 중",
     nothingToDo: "정리할 항목 없음",
     excludedDirectory: "이번 실행에서 제외",
     reviewCount: (count: string) => `확인 필요 ${count}`,

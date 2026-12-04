@@ -125,6 +125,17 @@ export type Plan = {
   directories: DirectoryPlan[];
   /** 함께 정리하는 디렉터리 가운데 한쪽이 다른 쪽을 포함하는 쌍. */
   overlaps: { outer: string; inner: string }[];
+  /** 디렉터리 사이의 중복. 찾으라고 하기 전에는 null. */
+  cross: { groups: CrossGroup[] } | null;
+};
+
+/** 서로 다른 디렉터리에 있는, 내용이 같은 파일들. */
+export type CrossGroup = {
+  id: string;
+  size: number;
+  files: (FileEntry & { directoryId: string })[];
+  keep: string[];
+  included: boolean;
 };
 
 export type PlanEdit =
@@ -143,6 +154,8 @@ export type PlanEdit =
       groupId: string;
       keep: string[];
     }
+  | { kind: "crossGroup"; groupId: string; included: boolean }
+  | { kind: "crossKeep"; groupId: string; keep: string[] }
   | { kind: "task"; directoryId: string; task: Task; included: boolean }
   | { kind: "move"; directoryId: string; moveId: string; included: boolean }
   | { kind: "target"; directoryId: string; moveId: string; folder: string };

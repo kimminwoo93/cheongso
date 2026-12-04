@@ -6,6 +6,7 @@ import * as api from "../api";
 import type {
   ClassifyMove,
   ClassifyPlan,
+  CrossGroup,
   DirectoryPlan,
   DuplicateGroup,
   JournalEntry,
@@ -46,10 +47,12 @@ const GROUP_PAGE = 100;
 /** 한 번에 그리는 분류 항목 수. */
 const FILE_PAGE = 300;
 
+type WorkKind = "scan" | "cross" | "run" | "undo";
+
 type Stage =
   | {
       name: "working";
-      kind: "scan" | "run" | "undo";
+      kind: WorkKind;
       progress: Progress | null;
     }
   | { name: "preview"; plan: Plan }
@@ -83,6 +86,8 @@ type GroupView = {
     detail: string;
     /** 제거될 때 옮겨 갈 이름. */
     target: string | null;
+    /** 이 파일만 처리 방식이 다르면 그 이름. 디렉터리 사이의 중복에서 쓴다. */
+    removalLabel?: string;
   }[];
 };
 
@@ -289,12 +294,78 @@ function taskCounts(directory: DirectoryPlan): TaskCount[] {
 const isRunning = (directory: DirectoryPlan) =>
   directory.included && directory.skipped === null;
 
+/** 디렉터리 사이의 중복 탐지에 참여하는 디렉터리: 실행에 포함되어 있고 중복 제거를 한다. */
+const joinsCross = (directory: DirectoryPlan) =>
+  isRunning(directory) &&
+  directory.dedupe !== null &&
+  !directory.excludedTasks.includes("dedupe");
+
+/** 디렉터리 사이의 중복으로 치울 파일과, 그 파일이 있는 디렉터리의 처리 방식. */
+function crossRemovals(plan: Plan) {
+  return (plan.cross?.groups ?? [])
+    .filter((group) => group.included)
+    .flatMap((group) =>
+      group.files.filter((file) => !group.keep.includes(file.path)),
+    )
+    .flatMap((file) => {
+      const removal = plan.directories.find(
+        (d) => d.directoryId === file.directoryId && joinsCross(d),
+      )?.dedupe?.removal;
+      return removal === undefined ? [] : [{ file, removal }];
+    });
+}
+
 /** 실행하면 수행할 변경의 수와 확보할 용량. */
 function planTotals(plan: Plan) {
   const counts = plan.directories.filter(isRunning).flatMap(taskCounts);
+  const cross = crossRemovals(plan);
   return {
-    count: counts.reduce((sum, item) => sum + item.count, 0),
-    reclaimBytes: counts.reduce((sum, item) => sum + item.reclaimBytes, 0),
+    count: counts.reduce((sum, item) => sum + item.count, cross.length),
+    reclaimBytes: counts.reduce(
+      (sum, item) => sum + item.reclaimBytes,
+      cross
+        .filter(({ removal }) => removal.kind === "trash")
+        .reduce((sum, { file }) => sum + file.size, 0),
+    ),
+  };
+}
+
+/** 디렉터리 사이의 중복 그룹을 다른 그룹과 같은 모양으로 그린다. */
+function crossView(group: CrossGroup, plan: Plan): GroupView {
+  const first =
+    group.files.find((file) => group.keep.includes(file.path)) ??
+    group.files[0];
+  return {
+    task: "dedupe",
+    id: group.id,
+    included: group.included,
+    keep: group.keep,
+    title: t.groupTitle(
+      first.name,
+      formatCount(group.files.length - 1),
+      formatBytes(group.size),
+    ),
+    label: t.groupLabel(first.name),
+    warning: null,
+    notes: [],
+    rows: group.files.map((file) => {
+      const directory = plan.directories.find(
+        (d) => d.directoryId === file.directoryId,
+      );
+      const inside =
+        directory === undefined
+          ? file.path
+          : `${directory.alias}/${relativeTo(directory.path)(file.path)}`;
+      return {
+        path: file.path,
+        name: inside,
+        size: file.size,
+        detail: formatDate(file.modifiedMs),
+        target: null,
+        removalLabel:
+          directory?.dedupe?.removal.kind === "archive" ? t.archive : t.trash,
+      };
+    }),
   };
 }
 
@@ -320,7 +391,7 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
   const editing = useRef(false);
   const [busy, setBusy] = useState(false);
 
-  const onProgress = (kind: "scan" | "run" | "undo") => (progress: Progress) =>
+  const onProgress = (kind: WorkKind) => (progress: Progress) =>
     setStage((current) =>
       current.name === "working"
         ? { name: "working", kind, progress }
@@ -363,6 +434,21 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
     } finally {
       editing.current = false;
       setBusy(false);
+    }
+  }
+
+  async function findCross(plan: Plan) {
+    setError(null);
+    setCancelling(false);
+    setStage({ name: "working", kind: "cross", progress: null });
+    try {
+      const found = await api.findCrossDuplicates(plan.id, onProgress("cross"));
+      setStage({ name: "preview", plan: found });
+    } catch (e) {
+      // 취소했거나 실패해도 계획은 그대로다. 미리보기로 돌아간다.
+      if (!(isApiError(e) && e.code === "cancelled"))
+        setError(describeError(e));
+      setStage({ name: "preview", plan });
     }
   }
 
@@ -449,6 +535,7 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
           busy={busy}
           onEdit={(change) => void edit(stage.plan, change)}
           onClose={() => close(stage.plan)}
+          onFindCross={() => void findCross(stage.plan)}
           onExecute={() => void execute(stage.plan)}
         />
       )}
@@ -468,13 +555,18 @@ export function CleanupFlow({ directoryIds, onClose, onShowHistory }: Props) {
 }
 
 function Working(props: {
-  kind: "scan" | "run" | "undo";
+  kind: WorkKind;
   progress: Progress | null;
   cancelling: boolean;
   onCancel: () => void;
 }) {
   const { kind, progress } = props;
-  const title = { scan: t.scanning, run: t.running, undo: t.undoing }[kind];
+  const title = {
+    scan: t.scanning,
+    cross: t.crossSearching,
+    run: t.running,
+    undo: t.undoing,
+  }[kind];
   let detail = "";
   if (progress?.stage === "scan") {
     detail = t.scanFiles(formatCount(progress.done));
@@ -523,15 +615,17 @@ function Preview(props: {
   busy: boolean;
   onEdit: (edit: PlanEdit) => void;
   onClose: () => void;
+  onFindCross: () => void;
   onExecute: () => void;
 }) {
   const { plan } = props;
   const { count, reclaimBytes } = planTotals(plan);
-  const hasChanges = plan.directories.some(
-    (directory) =>
-      taskViews(directory).some((view) => view.groups.length > 0) ||
-      (directory.classify?.moves.length ?? 0) > 0,
-  );
+  const hasChanges =
+    plan.directories.some(
+      (directory) =>
+        taskViews(directory).some((view) => view.groups.length > 0) ||
+        (directory.classify?.moves.length ?? 0) > 0,
+    ) || (plan.cross?.groups.length ?? 0) > 0;
   const alias = (id: string) =>
     plan.directories.find((d) => d.directoryId === id)?.alias ?? id;
   const single = plan.directories.length === 1;
@@ -560,6 +654,13 @@ function Preview(props: {
               {t.overlap(alias(outer), alias(inner))}
             </p>
           ))}
+        {plan.directories.filter(joinsCross).length > 1 && (
+          <CrossSection
+            plan={plan}
+            onFind={props.onFindCross}
+            onEdit={props.onEdit}
+          />
+        )}
         {plan.directories.map((directory) => (
           <DirectorySection
             key={directory.directoryId}
@@ -586,6 +687,64 @@ function Preview(props: {
         )}
       </footer>
     </>
+  );
+}
+
+/** 디렉터리 사이의 중복. 찾으라고 해야 찾는다. (FR-0004-06) */
+function CrossSection(props: {
+  plan: Plan;
+  onFind: () => void;
+  onEdit: (edit: PlanEdit) => void;
+}) {
+  const { plan } = props;
+  const [shown, setShown] = useState(GROUP_PAGE);
+  const groups = plan.cross?.groups ?? [];
+
+  return (
+    <section className="plan-directory" aria-label={t.crossTitle}>
+      <h2>{t.crossTitle}</h2>
+      {plan.cross === null && (
+        <p className="plan-summary">
+          <span className="muted">{t.crossHint}</span>
+          <button type="button" onClick={props.onFind}>
+            {t.crossFind}
+          </button>
+        </p>
+      )}
+      {plan.cross !== null && groups.length === 0 && (
+        <p className="muted">{t.crossNone}</p>
+      )}
+      {groups.length > 0 && (
+        <>
+          <p className="muted">
+            {t.crossSummary(formatCount(crossRemovals(plan).length))}{" "}
+            {t.crossStale}
+          </p>
+          {groups.slice(0, shown).map((group) => (
+            <GroupCard
+              key={group.id}
+              group={crossView(group, plan)}
+              removalLabel={t.trash}
+              onInclude={(included) =>
+                props.onEdit({
+                  kind: "crossGroup",
+                  groupId: group.id,
+                  included,
+                })
+              }
+              onKeep={(keep) =>
+                props.onEdit({ kind: "crossKeep", groupId: group.id, keep })
+              }
+            />
+          ))}
+          {groups.length > shown && (
+            <button type="button" onClick={() => setShown(shown + GROUP_PAGE)}>
+              {t.moreGroups(formatCount(groups.length - shown))}
+            </button>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -994,7 +1153,7 @@ function GroupCard(props: {
                   }
                 />
                 <span className="tag">
-                  {kept ? t.keep : props.removalLabel}
+                  {kept ? t.keep : (row.removalLabel ?? props.removalLabel)}
                 </span>
               </label>
               <span className="name" title={row.path}>

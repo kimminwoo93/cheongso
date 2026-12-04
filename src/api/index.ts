@@ -106,6 +106,16 @@ export const undoRun = (
     onProgress: progressChannel(onProgress),
   });
 
+/** 계획의 디렉터리들 사이에서 중복을 찾아 계획에 더한다. 파일을 변경하지 않는다. */
+export const findCrossDuplicates = (
+  planId: string,
+  onProgress: (progress: Progress) => void,
+) =>
+  invoke<Plan>("plan_cross", {
+    planId,
+    onProgress: progressChannel(onProgress),
+  });
+
 /** 저장 위치를 묻고 리포트를 저장한다. 취소하면 false. */
 export const saveReport = (fileName: string, contents: string) =>
   invoke<boolean>("report_save", { fileName, contents });
