@@ -65,7 +65,8 @@ sequenceDiagram
 | `execute`         | 전제 조건 확인, 변경 수행, 취소, 진행 보고. 휴지통 이동은 `Trasher` trait으로 추상화해 테스트에서 가짜로 바꾼다 | FR-0006-20~22, FR-0000-03 |
 | `job`             | 취소 플래그와 진행 보고(간격 제한). 스캔·해시·실행·되돌리기가 함께 쓴다                                         | FR-0006-21, NFR-0004-04   |
 | `history`         | 실행 저널 기록, 조회, 되돌리기, 보존 기간 정리. 덮어쓰지 않는 파일 이동(`move_file`)                            | FR-0000-04/05/06          |
-| `store`           | 디렉터리·프리셋·설정의 저장과 형식 마이그레이션                                                                 | NFR-0002-02/04            |
+| `settings`        | 앱 설정(이력 보존 기간)의 저장과 검증                                                                           | SCR-06, PRD-0000 Q3       |
+| `store`           | JSON 파일 읽기·쓰기(임시 파일 후 교체)와 형식 버전 확인. 디렉터리·프리셋 저장                                   | NFR-0002-02/04            |
 | `hash_cache`      | 경로·크기·수정 시각과 inode·ctime(Unix)이 같은 파일의 해시 재사용                                               | NFR-0004-05, NFR-0004-01  |
 
 작업 모듈(`tasks::*`)은 파일 시스템을 변경하지 않는 순수 함수에 가깝게 둔다: 입력은 파일 목록과 설정, 출력은 그룹과 `Action` 목록이다. 판별 규칙의 단위 테스트가 파일 시스템 없이 돌아간다(NFR-0003-02).
@@ -107,7 +108,9 @@ sequenceDiagram
 | `report_save`                                      | UI가 만든 리포트(텍스트/CSV)를 저장 대화상자로 고른 위치에 저장 (FR-0006-25)                         |
 | `job_cancel`                                       | 진행 중인 스캔·실행·되돌리기 취소                                                                    |
 | `history_list` / `_entries` / `_undo`              | 실행 이력 조회, 저널 항목 조회, 되돌리기(전체 또는 디렉터리 단위)                                    |
-| `settings_get` / `_save`                           | 앱 설정                                                                                              |
+| `settings_get` / `settings_save`                   | 앱 설정 읽기·저장. 범위를 벗어난 값은 거부한다 (SCR-06)                                              |
+| `history_clear` / `cache_clear`                    | 실행 이력 전체 삭제, 해시 캐시 삭제. 정리 작업 중에는 `busy`로 거부한다 (SCR-06)                     |
+| `data_reveal` / `app_version`                      | 앱 데이터 폴더를 탐색기에서 열기, 앱 버전 (SCR-06)                                                   |
 
 오래 걸리는 커맨드(`plan_create`, `plan_execute`, `history_undo`)는 별도 스레드에서 돌고, 끝나면 결과(`Plan`, `RunReport`, `UndoReport`)를 그대로 돌려준다. 진행 상황은 커맨드 인자로 받은 `Channel<Progress>`로 보낸다(NFR-0000-01). 전역 이벤트와 작업 ID를 쓰지 않으므로 UI가 응답과 진행 상황을 짝지을 필요가 없다.
 
@@ -120,8 +123,6 @@ sequenceDiagram
 | `bytesDone` / `bytesTotal` | 해시 단계의 바이트 진행                        |
 
 취소된 스캔은 `cancelled` 오류로 끝난다. 취소된 실행은 오류가 아니라 `cancelled: true`인 `RunReport`로 끝나며, 그때까지 수행한 변경은 이력에 남는다.
-
-아직 구현하지 않은 커맨드: `settings_get` / `_save`.
 
 ## 6. 동시성
 

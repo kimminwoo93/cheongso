@@ -50,6 +50,9 @@ pub enum CoreError {
         field: String,
         reason: InvalidReason,
     },
+    /// 범위를 벗어난 앱 설정.
+    #[error("invalid settings")]
+    InvalidSettings,
     #[error("not a preset file: {detail}")]
     InvalidPresetFile { detail: String },
     #[error("unsupported format version {found}")]

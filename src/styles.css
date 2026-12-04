@@ -801,3 +801,38 @@ fieldset.flow-body {
   gap: 8px;
   white-space: nowrap;
 }
+
+.page.settings > section {
+  padding: 12px 0 16px;
+  border-top: 1px solid var(--border);
+}
+
+.page.settings h2 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 0 0 6px;
+}
+
+.settings-row label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-row input {
+  width: 80px;
+}
+
+.settings-row input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.field-error {
+  color: var(--danger);
+}

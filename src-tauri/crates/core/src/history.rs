@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -15,10 +15,8 @@ use uuid::Uuid;
 use crate::error::CoreError;
 use crate::job::{Job, Progress, Stage};
 use crate::scan::now_ms;
+use crate::settings::Retention;
 use crate::store;
-
-const RETENTION_DAYS: i64 = 30;
-const RETENTION_MIN_RUNS: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -172,11 +170,21 @@ struct IndexFile {
 
 pub struct History {
     dir: PathBuf,
+    retention: Retention,
 }
 
 impl History {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            retention: Retention::default(),
+        }
+    }
+
+    /// 이력을 남길 기간을 정한다. 정하지 않으면 기본값이다.
+    pub fn with_retention(mut self, retention: Retention) -> Self {
+        self.retention = retention;
+        self
     }
 
     /// 최근 실행부터 돌려준다.
@@ -312,22 +320,54 @@ impl History {
         })
     }
 
-    /// 보존 기간이 지난 이력을 지운다. 최근 30일 또는 100건 중 큰 쪽을 남긴다. (PRD-0000 Q3)
+    /// 보존 기간이 지난 이력을 지운다. 기간 안의 실행과 최근 몇 건을 모두 남긴다. (PRD-0000 Q3)
     pub fn prune(&self) -> Result<(), CoreError> {
+        self.prune_keeping(None)
+    }
+
+    /// `keep`은 기간과 상관없이 남긴다. 방금 끝낸 실행이 오래 걸렸거나 시계가 바뀌어도
+    /// 그 실행을 되돌릴 수 있어야 한다.
+    fn prune_keeping(&self, keep: Option<&str>) -> Result<(), CoreError> {
         let runs = self.runs()?;
-        let cutoff = now_ms() - RETENTION_DAYS * 86_400_000;
-        let (keep, drop): (Vec<_>, Vec<_>) = runs
-            .into_iter()
-            .enumerate()
-            .partition(|(index, run)| *index < RETENTION_MIN_RUNS || run.started_ms >= cutoff);
-        if drop.is_empty() {
+        let cutoff = now_ms().saturating_sub(i64::from(self.retention.days) * 86_400_000);
+        let min_runs = self.retention.min_runs as usize;
+        let (kept, dropped): (Vec<_>, Vec<_>) =
+            runs.into_iter().enumerate().partition(|(index, run)| {
+                *index < min_runs || run.started_ms >= cutoff || keep == Some(run.id.as_str())
+            });
+        if dropped.is_empty() {
             return Ok(());
         }
-        self.save(keep.into_iter().map(|(_, run)| run).collect())?;
-        for (_, run) in drop {
+        self.save(kept.into_iter().map(|(_, run)| run).collect())?;
+        for (_, run) in dropped {
             let _ = fs::remove_file(self.journal_path(&run.id));
         }
         Ok(())
+    }
+
+    /// 이력을 모두 지우고 지운 실행 수를 돌려준다. 지난 실행은 더 이상 되돌릴 수 없다.
+    /// 정리된 파일은 건드리지 않는다. 목록이 손상됐어도 지울 수 있다.
+    pub fn clear(&self) -> Result<usize, CoreError> {
+        let listed = self.load().map(|runs| runs.len()).unwrap_or(0);
+        let journals: Vec<PathBuf> = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|x| x == "jsonl"))
+                .collect(),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(CoreError::storage("history", e)),
+        };
+        if listed == 0 && journals.is_empty() {
+            return Ok(0);
+        }
+        // 목록을 먼저 비운다. 도중에 멈춰도 목록에 없는 저널만 남는다.
+        self.save(Vec::new())?;
+        // 목록에 없는 저널도 지운다. 저널에는 파일 경로가 들어 있다.
+        for journal in &journals {
+            fs::remove_file(journal).map_err(|e| CoreError::storage("journal", e))?;
+        }
+        Ok(listed.max(journals.len()))
     }
 
     fn journal_path(&self, run_id: &str) -> PathBuf {
@@ -462,7 +502,7 @@ impl RunWriter<'_> {
         self.run.finished_ms = Some(now_ms());
         self.run.cancelled = cancelled;
         self.history.upsert(&self.run)?;
-        self.history.prune()?;
+        self.history.prune_keeping(Some(&self.run.id))?;
         Ok(self.run)
     }
 }

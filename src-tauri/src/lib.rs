@@ -19,6 +19,7 @@ use cheongso_core::model::{
     Preset, VersionSettings,
 };
 use cheongso_core::plan::{self, Plan, PlanEdit};
+use cheongso_core::settings::{Retention, Settings};
 use cheongso_core::{CoreError, HashCache, Library, preset};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
@@ -36,7 +37,12 @@ struct AppState {
 
 impl AppState {
     fn history(&self) -> CommandResult<History> {
-        Ok(History::new(self.data_dir.clone()?.join("history")))
+        let data_dir = self.data_dir.clone()?;
+        // 설정을 읽지 못하면 이력을 지우지 않는다. 기본값으로 정리하면 사용자가 늘려 둔 이력이 사라진다.
+        let retention = Settings::load(&data_dir)
+            .map(|settings| settings.history_retention)
+            .unwrap_or(Retention::KEEP_ALL);
+        Ok(History::new(data_dir.join("history")).with_retention(retention))
     }
 
     fn plans(&self) -> std::sync::MutexGuard<'_, HashMap<String, Plan>> {
@@ -50,6 +56,8 @@ impl AppState {
 #[derive(Default)]
 struct Jobs {
     running: AtomicBool,
+    /// 실행 중인 것이 파일을 정리하는 작업이 아니다. 끝낼 때 확인을 받지 않는다.
+    housekeeping: AtomicBool,
     cancel: Mutex<Arc<AtomicBool>>,
     /// 종료 확인을 묻는 중이거나, 끝내기로 하고 작업이 멈추기를 기다리는 중이다.
     quitting: AtomicBool,
@@ -60,6 +68,7 @@ struct JobGuard<'a>(&'a Jobs);
 
 impl Drop for JobGuard<'_> {
     fn drop(&mut self) {
+        self.0.housekeeping.store(false, Ordering::SeqCst);
         self.0.running.store(false, Ordering::SeqCst);
     }
 }
@@ -78,6 +87,20 @@ impl Jobs {
             }),
         );
         Ok((JobGuard(self), job))
+    }
+
+    /// 진행 상황을 알리지 않는 짧은 작업이 다른 작업과 겹치지 않게 한다.
+    fn hold(&self) -> CommandResult<JobGuard<'_>> {
+        if self.running.swap(true, Ordering::SeqCst) {
+            return Err(CoreError::Busy);
+        }
+        self.housekeeping.store(true, Ordering::SeqCst);
+        Ok(JobGuard(self))
+    }
+
+    /// 끝내기 전에 확인을 받아야 하는 작업이 진행 중인가.
+    fn busy(&self) -> bool {
+        self.running.load(Ordering::SeqCst) && !self.housekeeping.load(Ordering::SeqCst)
     }
 
     fn cancel(&self) {
@@ -522,6 +545,60 @@ struct PresetDefaults {
     variables: [&'static str; 5],
 }
 
+/// 앱과 코어의 버전. (SCR-06)
+#[tauri::command]
+fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+fn settings_get(state: State<'_, AppState>) -> CommandResult<Settings> {
+    Settings::load(&state.data_dir.clone()?)
+}
+
+/// 설정을 저장한다. 이력 보존 기간을 줄여도 바로 지우지 않고 다음 실행 때 정리한다.
+#[tauri::command]
+fn settings_save(state: State<'_, AppState>, settings: Settings) -> CommandResult<Settings> {
+    settings.save(&state.data_dir.clone()?)?;
+    Ok(settings)
+}
+
+/// 실행 이력을 모두 지운다. 지운 건수를 돌려준다. 정리 작업 중에는 지우지 않는다.
+#[tauri::command]
+async fn history_clear(app: AppHandle) -> CommandResult<usize> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let _running = state.jobs.hold()?;
+        state.history()?.clear()
+    })
+    .await
+}
+
+/// 해시 캐시를 지운다. 정리 작업 중에는 지우지 않는다. (NFR-0004-05)
+#[tauri::command]
+async fn cache_clear(app: AppHandle) -> CommandResult<()> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let _running = state.jobs.hold()?;
+        HashCache::clear(&state.data_dir.clone()?.join("hash-cache.json"))
+    })
+    .await
+}
+
+/// 앱 데이터 폴더를 OS 파일 탐색기에서 연다. (NFR-0000-05)
+#[tauri::command]
+fn data_reveal(app: AppHandle, state: State<'_, AppState>) -> CommandResult<()> {
+    let data_dir = state.data_dir.clone()?;
+    std::fs::create_dir_all(&data_dir).map_err(|e| CoreError::Storage {
+        detail: e.to_string(),
+    })?;
+    app.opener()
+        .open_path(data_dir.to_string_lossy(), None::<&str>)
+        .map_err(|e| CoreError::Storage {
+            detail: e.to_string(),
+        })
+}
+
 #[tauri::command]
 fn preset_defaults() -> PresetDefaults {
     PresetDefaults {
@@ -610,11 +687,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
-                && window
-                    .state::<AppState>()
-                    .jobs
-                    .running
-                    .load(Ordering::SeqCst)
+                && window.state::<AppState>().jobs.busy()
             {
                 api.prevent_close();
                 confirm_quit(window.app_handle());
@@ -622,6 +695,12 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             core_version,
+            app_version,
+            settings_get,
+            settings_save,
+            history_clear,
+            cache_clear,
+            data_reveal,
             directory_list,
             directory_suggestions,
             directory_pick,
@@ -660,7 +739,7 @@ pub fn run() {
             if let RunEvent::ExitRequested {
                 api, code: None, ..
             } = event
-                && app.state::<AppState>().jobs.running.load(Ordering::SeqCst)
+                && app.state::<AppState>().jobs.busy()
             {
                 api.prevent_exit();
                 confirm_quit(app);

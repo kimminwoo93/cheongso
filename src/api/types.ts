@@ -343,6 +343,12 @@ export type InvalidReason =
   | "noConditions"
   | "invalidRange";
 
+/** 앱 설정. src-tauri/crates/core/src/settings.rs */
+export type Settings = {
+  /** 기간 안의 실행과 최근 minRuns건을 모두 남긴다. */
+  historyRetention: { days: number; minRuns: number };
+};
+
 /** 코어가 돌려주는 오류. src-tauri/crates/core/src/error.rs */
 export type ApiError =
   | { code: "rejected"; reason: Rejection }
@@ -359,6 +365,7 @@ export type ApiError =
   | { code: "builtInReadOnly" }
   | { code: "invalidAlias" }
   | { code: "invalidPreset"; field: string; reason: InvalidReason }
+  | { code: "invalidSettings" }
   | { code: "invalidPresetFile"; detail: string }
   | { code: "unsupportedFormat"; found: number }
   | { code: "storage"; detail: string };

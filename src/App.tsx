@@ -8,11 +8,12 @@ import { DirectoriesPage } from "./pages/DirectoriesPage";
 import { DirectoryBrowserPage } from "./pages/DirectoryBrowserPage";
 import { HistoryPage } from "./pages/HistoryPage";
 import { PresetsPage } from "./pages/PresetsPage";
+import { SettingsPage } from "./pages/SettingsPage";
 import "./styles.css";
 
-type Page = "directories" | "presets" | "history";
+type Page = "directories" | "presets" | "history" | "settings";
 
-const PAGES: Page[] = ["directories", "presets", "history"];
+const PAGES: Page[] = ["directories", "presets", "history", "settings"];
 
 function App() {
   const [page, setPage] = useState<Page>("directories");
@@ -95,6 +96,9 @@ function App() {
         )}
         {cleaning === null && page === "history" && (
           <HistoryPage key={historyRunId} initialRunId={historyRunId} />
+        )}
+        {cleaning === null && page === "settings" && (
+          <SettingsPage coreVersion={version} />
         )}
       </main>
       {leavingTo !== null && (

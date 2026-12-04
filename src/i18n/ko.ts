@@ -14,7 +14,12 @@ import type {
 
 export const ko = {
   appName: "청소",
-  nav: { directories: "디렉터리", presets: "프리셋", history: "이력" },
+  nav: {
+    directories: "디렉터리",
+    presets: "프리셋",
+    history: "이력",
+    settings: "설정",
+  },
   common: {
     cancel: "취소",
     confirm: "확인",
@@ -190,6 +195,42 @@ export const ko = {
       keepChanged: "남기기로 한 파일이 사라지거나 변경되어 제거하지 않음",
       targetExists: "옮길 자리에 이미 다른 파일이 있음",
     } satisfies Record<SkipReason, string>,
+  },
+  settings: {
+    title: "설정",
+    historyTitle: "실행 이력",
+    retentionDays: "보존 기간",
+    days: "일",
+    retentionMinRuns: "최소",
+    runs: "건 유지",
+    retentionHint:
+      "입력을 마치면 바로 저장합니다. 기간이 지난 이력은 다음 정리를 실행할 때 지워지고, 지워진 실행은 되돌릴 수 없습니다.",
+    retentionRange: (
+      maxDays: string,
+      maxRuns: string,
+      days: string,
+      runs: string,
+    ) =>
+      `보존 기간은 1~${maxDays}일, 최소 건수는 0~${maxRuns}건이어야 합니다. 지금 저장된 값은 ${days}일, ${runs}건입니다.`,
+    saved: "설정을 저장했습니다.",
+    loadFailed:
+      "설정을 읽지 못해 고칠 수 없습니다. 읽을 수 있게 될 때까지 실행 이력을 자동으로 지우지 않습니다.",
+    clearHistory: "이력 모두 지우기",
+    clearHistoryTitle: "실행 이력을 모두 지울까요?",
+    clearHistoryBody:
+      "지우면 지난 실행을 되돌릴 수 없습니다. 정리된 파일에는 영향이 없습니다.",
+    clearHistoryConfirm: "모두 지우기",
+    historyCleared: (count: string) => `실행 이력 ${count}건을 지웠습니다.`,
+    historyAlreadyEmpty: "지울 실행 이력이 없습니다.",
+    dataTitle: "데이터",
+    dataHint: "설정·프리셋·이력은 이 컴퓨터에만 저장됩니다.",
+    revealData: "데이터 폴더 열기",
+    clearCache: "해시 캐시 지우기",
+    cacheHint:
+      "해시 캐시를 지우면 다음 중복 검사가 느려질 뿐 다른 영향은 없습니다.",
+    cacheCleared: "해시 캐시를 지웠습니다.",
+    aboutTitle: "정보",
+    versions: (app: string, core: string) => `청소 ${app} · 코어 ${core}`,
   },
   history: {
     title: "이력",
@@ -417,6 +458,8 @@ export function describeError(error: unknown): string {
       return "표시 이름을 입력하세요.";
     case "invalidPreset":
       return `${describeField(e.field)}: ${invalidReason[e.reason]}`;
+    case "invalidSettings":
+      return "설정 값이 허용 범위를 벗어났습니다.";
     case "invalidPresetFile":
       return "프리셋 파일이 아니거나 손상되었습니다.";
     case "unsupportedFormat":

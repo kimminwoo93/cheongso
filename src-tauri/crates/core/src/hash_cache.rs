@@ -3,11 +3,14 @@
 //! 캐시는 지워지거나 손상돼도 무방하다. 읽을 수 없으면 빈 캐시로 시작한다.
 
 use std::collections::HashMap;
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::CoreError;
 use crate::scan::FileEntry;
 use crate::store;
 
@@ -63,6 +66,15 @@ impl HashCache {
         Self {
             file: Some(file),
             entries: Mutex::new(entries),
+        }
+    }
+
+    /// 저장된 캐시를 지운다. 다음 중복 스캔이 느려질 뿐이다. (NFR-0004-05)
+    pub fn clear(file: &Path) -> Result<(), CoreError> {
+        match fs::remove_file(file) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(CoreError::storage(&file.display().to_string(), e)),
         }
     }
 

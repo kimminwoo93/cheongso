@@ -16,6 +16,7 @@ pub mod name;
 pub mod plan;
 pub mod preset;
 pub mod scan;
+pub mod settings;
 mod store;
 pub mod tasks;
 

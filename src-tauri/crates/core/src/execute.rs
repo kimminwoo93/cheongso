@@ -505,6 +505,7 @@ mod tests {
     use crate::model::Directory;
     use crate::plan::{self, PlanEdit, Target};
     use crate::preset;
+    use crate::settings::Retention;
     use std::fs::File;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1020,6 +1021,157 @@ mod tests {
         assert_eq!(remaining.len(), 100);
         assert_eq!(journals(), 100);
         assert!(!remaining.iter().any(|r| r.id == ids[0] || r.id == ids[1]));
+    }
+
+    #[test]
+    fn the_retention_setting_decides_what_is_pruned() {
+        let sandbox = Sandbox::new();
+        let empty = Plan {
+            id: "p".into(),
+            created_ms: 0,
+            directories: Vec::new(),
+            overlaps: Vec::new(),
+            cross: None,
+        };
+        for _ in 0..5 {
+            sandbox.run(&empty);
+        }
+        let history_dir = sandbox.temp.path().join("history");
+        // 실행을 10일 전, 9일 전, … 것으로 바꾼다.
+        let index = history_dir.join("index.json");
+        let mut value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&index).unwrap()).unwrap();
+        let now = crate::scan::now_ms();
+        for (offset, run) in value["runs"].as_array_mut().unwrap().iter_mut().enumerate() {
+            run["startedMs"] = (now - (10 - offset as i64) * 86_400_000).into();
+        }
+        fs::write(&index, value.to_string()).unwrap();
+        let with = |days, min_runs| {
+            History::new(history_dir.clone()).with_retention(Retention { days, min_runs })
+        };
+
+        // 기간이 넉넉하면 남는다.
+        with(30, 0).prune().unwrap();
+        assert_eq!(sandbox.history.runs().unwrap().len(), 5);
+        // 기간이 지났어도 최근 몇 건은 남긴다.
+        with(1, 4).prune().unwrap();
+        assert_eq!(sandbox.history.runs().unwrap().len(), 4);
+        // 8일 안의 실행은 둘뿐이다(7일 전, 6일 전).
+        with(8, 0).prune().unwrap();
+        assert_eq!(sandbox.history.runs().unwrap().len(), 2);
+    }
+
+    /// 실행 하나를 `days_ago`일 전에 시작한 것으로 바꾼다.
+    fn age_runs(history_dir: &Path, days_ago: i64) {
+        let index = history_dir.join("index.json");
+        let mut value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&index).unwrap()).unwrap();
+        let old = crate::scan::now_ms() - days_ago * 86_400_000;
+        for run in value["runs"].as_array_mut().unwrap() {
+            run["startedMs"] = old.into();
+        }
+        fs::write(&index, value.to_string()).unwrap();
+    }
+
+    fn empty_plan() -> Plan {
+        Plan {
+            id: "p".into(),
+            created_ms: 0,
+            directories: Vec::new(),
+            overlaps: Vec::new(),
+            cross: None,
+        }
+    }
+
+    #[test]
+    fn unreadable_settings_prune_nothing() {
+        let sandbox = Sandbox::new();
+        sandbox.run(&empty_plan());
+        let history_dir = sandbox.temp.path().join("history");
+        age_runs(&history_dir, 5000);
+
+        History::new(history_dir.clone())
+            .with_retention(Retention::KEEP_ALL)
+            .prune()
+            .unwrap();
+        assert_eq!(sandbox.history.runs().unwrap().len(), 1);
+
+        // 같은 이력을 기본 설정으로 정리하면 지워진다.
+        History::new(history_dir)
+            .with_retention(Retention {
+                days: 30,
+                min_runs: 0,
+            })
+            .prune()
+            .unwrap();
+        assert!(sandbox.history.runs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_run_that_just_finished_is_never_pruned() {
+        let sandbox = Sandbox::new();
+        let history = History::new(sandbox.temp.path().join("history")).with_retention(Retention {
+            days: 1,
+            min_runs: 0,
+        });
+        let old = history.begin(Vec::new()).unwrap().finish(false).unwrap();
+        let writer = history.begin(Vec::new()).unwrap();
+        // 두 실행 모두 보존 기간보다 오래전에 시작한 것이 된다. 오래 걸린 실행과 같다.
+        age_runs(&sandbox.temp.path().join("history"), 3);
+
+        let finished = writer.finish(false).unwrap();
+
+        let left: Vec<String> = history.runs().unwrap().into_iter().map(|r| r.id).collect();
+        assert_eq!(left, vec![finished.id.clone()]);
+        assert!(history.entries(&finished.id).is_ok());
+        assert_eq!(history.entries(&old.id), Err(CoreError::RunNotFound));
+    }
+
+    #[test]
+    fn clearing_history_also_removes_journals_missing_from_the_list() {
+        let sandbox = Sandbox::new();
+        let history_dir = sandbox.temp.path().join("history");
+        sandbox.run(&empty_plan());
+        fs::write(history_dir.join("orphan.jsonl"), "{}\n").unwrap();
+        // 목록이 손상돼 있어도 지울 수 있다.
+        fs::write(history_dir.join("index.json"), "{ broken").unwrap();
+
+        assert_eq!(sandbox.history.clear().unwrap(), 2);
+
+        assert!(sandbox.history.runs().unwrap().is_empty());
+        let journals = fs::read_dir(&history_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+            .count();
+        assert_eq!(journals, 0);
+    }
+
+    #[test]
+    fn clearing_history_forgets_runs_but_leaves_files_alone() {
+        let sandbox = Sandbox::new();
+        let report = sandbox.run(&sandbox.plan(Removal::Archive {
+            folder: "_중복".into(),
+        }));
+        let archived = sandbox.root.join("_중복");
+        let before = fs::read_dir(&archived).unwrap().count();
+        assert!(before > 0);
+
+        assert_eq!(sandbox.history.clear().unwrap(), 1);
+
+        assert!(sandbox.history.runs().unwrap().is_empty());
+        assert_eq!(
+            sandbox.history.entries(&report.run.id),
+            Err(CoreError::RunNotFound)
+        );
+        let left: Vec<_> = fs::read_dir(sandbox.temp.path().join("history"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+            .collect();
+        assert!(left.is_empty());
+        assert_eq!(fs::read_dir(&archived).unwrap().count(), before);
+        assert_eq!(sandbox.history.clear().unwrap(), 0);
     }
 
     // ---- 파일 최신화 (PRD-0003) ----

@@ -16,6 +16,7 @@ import type {
   Progress,
   Run,
   RunReport,
+  Settings,
   UndoReport,
 } from "./types";
 
@@ -168,3 +169,18 @@ export function onPathsDropped(handler: (paths: string[]) => void): () => void {
     unlisten?.();
   };
 }
+
+export const appVersion = () => invoke<string>("app_version");
+
+export const getSettings = () => invoke<Settings>("settings_get");
+
+/** 설정을 저장한다. 범위를 벗어나면 `invalidSettings`로 거부한다. */
+export const saveSettings = (settings: Settings) =>
+  invoke<Settings>("settings_save", { settings });
+
+/** 실행 이력을 모두 지우고 지운 건수를 돌려준다. */
+export const clearHistory = () => invoke<number>("history_clear");
+
+export const clearHashCache = () => invoke<void>("cache_clear");
+
+export const revealData = () => invoke<void>("data_reveal");
