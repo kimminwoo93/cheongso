@@ -73,6 +73,8 @@ button {
   border-radius: 6px;
   background: var(--surface);
   cursor: pointer;
+  /* 문구가 긴 언어에서도 버튼 글자를 두 줄로 꺾지 않는다. (NFR-0008-05) */
+  white-space: nowrap;
 }
 
 button:disabled {
@@ -443,7 +445,7 @@ main {
 
 .rule-editor .field {
   width: 100%;
-  grid-template-columns: 90px 1fr;
+  grid-template-columns: minmax(90px, max-content) 1fr;
 }
 
 .condition,

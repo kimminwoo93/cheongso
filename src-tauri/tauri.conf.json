@@ -14,7 +14,9 @@
       {
         "title": "Cheongso",
         "width": 1000,
-        "height": 700
+        "height": 700,
+        "minWidth": 880,
+        "minHeight": 600
       }
     ],
     "security": {
