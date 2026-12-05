@@ -359,7 +359,8 @@ mod tests {
     impl Sandbox {
         fn new() -> Self {
             let temp = TempDir::new().unwrap();
-            let root = fs::canonicalize(temp.path()).unwrap();
+            // 앱이 경로를 다루는 모양 그대로 둔다. Windows의 `\\?\` 접두어를 뗀다.
+            let root = crate::guard::simplify(fs::canonicalize(temp.path()).unwrap());
             for dir in ["home/Downloads/sub", "home/Desktop", "home/work", "System"] {
                 fs::create_dir_all(root.join(dir)).unwrap();
             }

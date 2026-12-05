@@ -302,7 +302,11 @@ mod tests {
             let mut names: Vec<_> = fs::read_dir(dir)
                 .unwrap()
                 .flatten()
-                .map(|e| (e.file_name(), e.metadata().unwrap().modified().unwrap()))
+                // 목록에 딸려 온 정보는 Windows에서 늦게 갱신된다. 항목마다 새로 읽는다.
+                .map(|e| {
+                    let modified = fs::metadata(e.path()).unwrap().modified().unwrap();
+                    (e.file_name(), modified)
+                })
                 .collect();
             names.sort();
             names

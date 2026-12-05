@@ -1909,7 +1909,7 @@ mod tests {
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
         let seen = AtomicBool::new(false);
-        let job = Job::new(
+        let job = Job::unthrottled(
             cancelled,
             Box::new(move |progress| {
                 if progress.stage == Stage::Execute && seen.swap(true, Ordering::Relaxed) {
