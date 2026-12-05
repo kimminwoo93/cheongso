@@ -1,0 +1,922 @@
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --border: #dde1e7;
+  --text: #1c2026;
+  --muted: #68717d;
+  --accent: #2563eb;
+  --accent-text: #ffffff;
+  --danger: #c62828;
+  --warning-bg: #fff4d6;
+  --warning-text: #7a5200;
+  --error-bg: #fde8e8;
+  color-scheme: light dark;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic",
+    "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16181c;
+    --surface: #1f2228;
+    --border: #343a44;
+    --text: #e8eaed;
+    --muted: #9aa3af;
+    --accent: #5b8def;
+    --accent-text: #0b1220;
+    --danger: #ef7070;
+    --warning-bg: #3d3212;
+    --warning-text: #f2d48a;
+    --error-bg: #442020;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+h1 {
+  font-size: 20px;
+  margin: 0;
+}
+
+h2 {
+  font-size: 17px;
+  margin: 0;
+}
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+  /* 문구가 긴 언어에서도 버튼 글자를 두 줄로 꺾지 않는다. (NFR-0008-05) */
+  white-space: nowrap;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+button.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+button.danger-text {
+  color: var(--danger);
+}
+
+button.link {
+  border: none;
+  background: none;
+  padding: 2px 0;
+  color: var(--accent);
+}
+
+button.chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+}
+
+input,
+select,
+textarea {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  min-width: 0;
+}
+
+input[type="checkbox"] {
+  margin: 0 6px 0 0;
+}
+
+.app {
+  display: grid;
+  grid-template-columns: 160px 1fr;
+  height: 100vh;
+}
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 10px;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.brand {
+  font-size: 18px;
+  font-weight: 700;
+  padding: 0 8px 12px;
+}
+
+.nav-item {
+  border: none;
+  background: none;
+  text-align: left;
+  padding: 7px 10px;
+}
+
+.nav-item.selected {
+  background: var(--bg);
+  font-weight: 600;
+}
+
+.version {
+  margin-top: auto;
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+main {
+  overflow: auto;
+}
+
+.page {
+  padding: 20px 24px;
+  max-width: 900px;
+}
+
+.page.split {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  gap: 24px;
+  max-width: 1100px;
+}
+
+.page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+/* 버튼이 여럿이어도 제목만 왼쪽에 두고 나머지는 오른쪽에 모은다. */
+.page-header > h1 {
+  margin-right: auto;
+}
+
+.actions {
+  display: flex;
+  gap: 6px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.banner {
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--border);
+  margin: 0 0 12px;
+}
+
+.banner.error {
+  background: var(--error-bg);
+  color: var(--danger);
+}
+
+.banner.warning {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+.badge {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--border);
+  font-size: 11px;
+  font-weight: 400;
+  /* 자리가 좁아도 글자 중간에서 줄이 바뀌지 않게 한다. */
+  white-space: nowrap;
+}
+
+.badge.warning {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+.empty {
+  padding: 48px 0;
+  text-align: center;
+}
+
+.card-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.card {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.card.unavailable {
+  border-style: dashed;
+}
+
+.card-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.card-title {
+  display: flex;
+  align-items: center;
+}
+
+.path {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.menu {
+  position: relative;
+}
+
+.menu summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.menu-items {
+  position: absolute;
+  right: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 170px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 15%);
+}
+
+.menu-items button {
+  border: none;
+  text-align: left;
+}
+
+.menu-items label {
+  padding: 5px 12px;
+}
+
+.suggestions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.preset-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.preset-list button {
+  width: 100%;
+  border: none;
+  background: none;
+  text-align: left;
+}
+
+.preset-list button.selected {
+  background: var(--surface);
+  font-weight: 600;
+}
+
+.dot {
+  margin-left: 8px;
+  color: var(--accent);
+  font-size: 11px;
+}
+
+.preset-form {
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  align-items: center;
+  gap: 10px;
+}
+
+.check,
+.inline {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.group-label {
+  margin: 6px 0 0;
+  font-weight: 600;
+}
+
+.task {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.task-title {
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
+}
+
+.task-body {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 0 14px 14px;
+}
+
+.task-body > button {
+  align-self: flex-start;
+}
+
+.rules {
+  margin: 0;
+  padding-left: 0;
+  /* 목록 번호를 브라우저에 맡기면 줄이 바뀐 조건 옆이나 입력란 위에 찍힌다. */
+  list-style: none;
+  counter-reset: rule;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rule {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.rule-editor {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.rule-editor .field {
+  width: 100%;
+  grid-template-columns: minmax(90px, max-content) 1fr;
+}
+
+.condition,
+.category,
+.rule-actions,
+.variables {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rule-actions {
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.rule {
+  counter-increment: rule;
+}
+
+.rule .rule-actions::before {
+  content: counter(rule) ".";
+  margin-right: auto;
+  color: var(--muted);
+}
+
+/* 조건의 도움말은 삭제 버튼을 밀어내지 않게 그 줄 아래에 따로 둔다. */
+.condition > .muted {
+  order: 1;
+  flex-basis: 100%;
+}
+
+.categories {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.category {
+  margin: 6px 0;
+}
+
+.category input:nth-of-type(2) {
+  flex: 1;
+}
+
+.form-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+  padding-bottom: 24px;
+}
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 40%);
+}
+
+.dialog {
+  width: min(460px, 90vw);
+  padding: 20px;
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 10px 40px rgb(0 0 0 / 30%);
+}
+
+.dialog-body {
+  margin: 10px 0 18px;
+  overflow-wrap: anywhere;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.title-link {
+  font-weight: 600;
+  color: inherit;
+}
+
+.title-link:hover {
+  color: var(--accent);
+}
+
+.page.browser {
+  max-width: none;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.breadcrumb {
+  margin-bottom: 6px;
+}
+
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin: 0 0 10px;
+}
+
+.browser-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.browser-tools input[type="search"] {
+  width: 260px;
+}
+
+.browser-table {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.browser-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.browser-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 130px 90px 100px 170px;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 32px;
+  padding: 0 12px;
+}
+
+.browser-head {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+}
+
+.browser-head .link {
+  color: inherit;
+  font-weight: 600;
+}
+
+.browser-body .browser-row:hover {
+  background: var(--bg);
+}
+
+.browser-row.excluded {
+  opacity: 0.5;
+}
+
+.browser-row .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-row .number {
+  text-align: right;
+}
+
+.row-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  visibility: hidden;
+}
+
+.browser-row:hover .row-actions,
+.browser-row:focus-within .row-actions {
+  visibility: visible;
+}
+
+.empty-row {
+  padding: 24px;
+  text-align: center;
+}
+
+.card .clean {
+  align-self: center;
+  margin-left: auto;
+}
+
+.last-run {
+  align-self: flex-start;
+  color: var(--muted);
+}
+
+.page.flow {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.flow-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.flow-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.working {
+  margin: auto;
+  width: min(480px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.working progress {
+  width: 100%;
+}
+
+.working p {
+  margin: 0;
+  min-height: 1.5em;
+}
+
+.plan-directory {
+  margin-bottom: 20px;
+}
+
+.group {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.group.excluded {
+  opacity: 0.55;
+}
+
+.group-title {
+  padding: 8px 12px;
+  font-weight: 600;
+}
+
+.group ul,
+.problems {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.group li,
+.problems li {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.problems li {
+  grid-template-columns: 70px minmax(0, 1fr) minmax(0, auto);
+}
+
+.group li.removed .name {
+  color: var(--muted);
+}
+
+.group li.removed .source {
+  text-decoration: line-through;
+}
+
+.group .source {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.group .name,
+.problems .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 이력은 어디로 갔는지가 뒤쪽에 있어서, 자르지 않고 줄을 바꿔 다 보여준다. */
+.entries .name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.tag {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.group li.kept .tag {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.plan-task h3 {
+  margin: 12px 0 4px;
+  font-size: 14px;
+}
+
+.group-note {
+  margin: 0;
+  padding: 4px 12px 8px 36px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* 옮겨 갈 곳은 이름 아래 줄에 둔다. 같은 줄에 두면 자리가 모자랄 때 통째로 잘려 안 보인다. */
+.group li.removed .target {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+
+details.group > summary {
+  cursor: pointer;
+}
+
+.group li:has(.inline-form),
+details.group li {
+  grid-template-columns: 28px minmax(0, 1fr) auto auto;
+}
+
+.inline-form {
+  display: flex;
+  gap: 6px;
+}
+
+.inline-form input {
+  width: 180px;
+}
+
+.plan-summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 4px 0 8px;
+}
+
+.plan-task h3 .check {
+  display: inline-flex;
+}
+
+.run-directories {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+}
+
+.run-directories > li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.run-directories > li > details,
+.run-directories > li > .muted {
+  flex-basis: 100%;
+}
+
+.card-check {
+  align-self: flex-start;
+  margin-top: 4px;
+}
+
+fieldset.flow-body {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.file-links {
+  display: flex;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.page.settings > section {
+  padding: 12px 0 16px;
+  border-top: 1px solid var(--border);
+}
+
+.page.settings h2 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 0 0 6px;
+}
+
+.settings-row label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-row input {
+  width: 80px;
+}
+
+.settings-row input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.field-error {
+  color: var(--danger);
+}
+
+.plan-preset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+
+.plan-preset label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.preset-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.preset-preview label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+textarea {
+  width: 100%;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}

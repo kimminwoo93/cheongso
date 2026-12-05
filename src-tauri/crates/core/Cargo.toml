@@ -1,0 +1,23 @@
+[package]
+name = "cheongso-core"
+version = "0.1.0"
+description = "파일 정리 로직. Tauri와 UI에 의존하지 않는다."
+edition = "2024"
+publish = false
+
+[dependencies]
+blake3 = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+rayon = "1"
+trash = "5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+unicode-normalization = "0.1"
+uuid = { version = "1", features = ["v4"] }
+same-file = "1.0.6"
+regex = "1"
+kamadak-exif = "0.6.2"
+
+[dev-dependencies]
+tempfile = "3"
