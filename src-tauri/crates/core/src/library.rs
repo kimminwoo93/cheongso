@@ -367,8 +367,11 @@ mod tests {
             Self { _temp: temp, root }
         }
 
+        /// `relative`는 `/`로 적는다. 글자로 비교해도 맞도록 OS의 구분자로 잇는다.
         fn path(&self, relative: &str) -> PathBuf {
-            self.root.join(relative)
+            relative
+                .split('/')
+                .fold(self.root.clone(), |path, part| path.join(part))
         }
 
         fn open(&self) -> Library {
