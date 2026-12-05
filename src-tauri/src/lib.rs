@@ -690,30 +690,71 @@ fn confirm_quit(app: &AppHandle) {
     }
     let handle = app.clone();
     let texts = Texts::of(app.state::<AppState>().language());
-    app.dialog()
+    let mut dialog = app
+        .dialog()
         .message(texts.quit_message)
         .title(texts.app_name)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
             texts.quit_confirm.into(),
             texts.quit_cancel.into(),
-        ))
-        .show(move |confirmed| {
-            if !confirmed {
-                let jobs = &handle.state::<AppState>().jobs;
-                jobs.quitting.store(false, Ordering::SeqCst);
-                return;
+        ));
+    // 앱 창에 붙여 띄운다. 따로 뜨면 창 뒤에 가려지고, 앱이 먼저 끝나도 화면에 남는다.
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.parent(&window);
+    }
+    dialog.show(move |confirmed| {
+        if !confirmed {
+            let jobs = &handle.state::<AppState>().jobs;
+            jobs.quitting.store(false, Ordering::SeqCst);
+            return;
+        }
+        std::thread::spawn(move || {
+            let jobs = &handle.state::<AppState>().jobs;
+            jobs.cancel();
+            // 처리 중인 파일을 마칠 때까지 기다린다. 도중에 끝내면 반쯤 복사된 파일이 남는다.
+            while jobs.running.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            std::thread::spawn(move || {
-                let jobs = &handle.state::<AppState>().jobs;
-                jobs.cancel();
-                // 처리 중인 파일을 마칠 때까지 기다린다. 도중에 끝내면 반쯤 복사된 파일이 남는다.
-                while jobs.running.load(Ordering::SeqCst) {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                handle.exit(0);
-            });
+            handle.exit(0);
         });
+    });
+}
+
+/// macOS 앱 메뉴의 "Quit" 항목을 앱이 직접 처리하는 항목으로 바꾼다.
+/// 기본 항목은 앱에 묻지 않고 바로 끝내서, 작업 중에도 확인 없이 꺼진다. (NFR-0006-03)
+#[cfg(target_os = "macos")]
+fn install_quit_item(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+
+    let menu = Menu::default(app)?;
+    // 첫 하위 메뉴가 앱 메뉴이고, 그 마지막 항목이 기본 "Quit"이다.
+    if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
+        if let Some(MenuItemKind::Predefined(quit)) = app_menu.items()?.last() {
+            app_menu.remove(quit)?;
+        }
+        let label = format!("Quit {}", app.package_info().name);
+        app_menu.append(&MenuItem::with_id(
+            app,
+            QUIT_MENU_ID,
+            label,
+            true,
+            Some("Cmd+Q"),
+        )?)?;
+    }
+    app.set_menu(menu)?;
+    Ok(())
+}
+
+const QUIT_MENU_ID: &str = "quit";
+
+/// 메뉴나 단축키로 앱을 끝낸다. 작업이 도는 중이면 먼저 확인을 받는다.
+fn request_quit(app: &AppHandle) {
+    if app.state::<AppState>().jobs.busy() {
+        confirm_quit(app);
+    } else {
+        app.exit(0);
+    }
 }
 
 /// 진행 중인 스캔·실행·되돌리기를 취소한다.
@@ -924,7 +965,14 @@ pub fn run() {
             });
             let language = app.state::<AppState>().language();
             apply_language(app.handle(), language);
+            #[cfg(target_os = "macos")]
+            install_quit_item(app.handle())?;
             Ok(())
+        })
+        .on_menu_event(|app, event| {
+            if event.id() == QUIT_MENU_ID {
+                request_quit(app);
+            }
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
@@ -978,7 +1026,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, event| {
-            // 메뉴나 단축키로 끝내는 경우. `code`가 있으면 앱이 스스로 끝내는 중이다.
+            // 창이 모두 닫혀 끝나는 경우. `code`가 있으면 앱이 스스로 끝내는 중이다.
             if let RunEvent::ExitRequested {
                 api, code: None, ..
             } = event
