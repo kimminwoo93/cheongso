@@ -8,6 +8,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as api from "../api";
+import { setLanguage } from "../i18n";
+import { koreanLeft, mockedData } from "../testing";
 import type {
   ClassifyMove,
   ClassifyPlan,
@@ -1507,4 +1509,31 @@ test("빠른 실행을 멈춘 안내는 계획을 고치면 사라진다", async
 
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
   expect(mock.executePlan).not.toHaveBeenCalled();
+});
+
+test("영어에서는 미리보기와 결과 화면에 한국어 문구가 없다", async () => {
+  setLanguage("en");
+  const full = plan();
+  full.directories[0].versions = versionsPlan().directories[0].versions;
+  full.directories[0].classify = classifyPlan().directories[0].classify;
+  mock.createPlan.mockResolvedValue(full);
+  mock.executePlan.mockResolvedValue({
+    run: run(),
+    problems: [],
+    skipped: [],
+  });
+  show();
+
+  const execute = await screen.findByRole("button", {
+    name: /^Run \d+ changes$/,
+  });
+  expect(screen.getByText("Remove duplicates")).toBeTruthy();
+  expect(screen.getByText("Keep latest version")).toBeTruthy();
+  expect(screen.getByText("Sort into folders")).toBeTruthy();
+  expect(koreanLeft(await mockedData(mock))).toEqual([]);
+
+  fireEvent.click(execute);
+
+  expect(await screen.findByText("Cleanup finished")).toBeTruthy();
+  expect(koreanLeft(await mockedData(mock))).toEqual([]);
 });

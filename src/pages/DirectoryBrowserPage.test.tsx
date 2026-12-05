@@ -8,7 +8,8 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as api from "../api";
 import type { Entry } from "../api";
-import { directory } from "../testing";
+import { setLanguage } from "../i18n";
+import { directory, koreanLeft, mockedData } from "../testing";
 import { DirectoryBrowserPage } from "./DirectoryBrowserPage";
 
 vi.mock("../api", () => ({
@@ -216,4 +217,15 @@ test("← 디렉터리로 리스트에 돌아간다", async () => {
   await open();
   fireEvent.click(screen.getByRole("button", { name: "← 디렉터리" }));
   expect(onBack).toHaveBeenCalled();
+});
+
+test("영어에서는 내용 보기 화면에 한국어 문구가 없다", async () => {
+  setLanguage("en");
+  await open();
+
+  expect(
+    screen.getByRole("navigation", { name: "Current location" }),
+  ).toBeTruthy();
+  expect(screen.getByPlaceholderText("Filter by name")).toBeTruthy();
+  expect(koreanLeft(await mockedData(mock), directory())).toEqual([]);
 });

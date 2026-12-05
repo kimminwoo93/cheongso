@@ -8,7 +8,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as api from "../api";
-import { builtInPreset, directory } from "../testing";
+import { setLanguage } from "../i18n";
+import { builtInPreset, directory, koreanLeft, mockedData } from "../testing";
 import { DirectoriesPage } from "./DirectoriesPage";
 
 vi.mock("../api", async (importOriginal) => ({
@@ -449,4 +450,27 @@ test("빠른 실행은 설정에서 켰을 때만 보이고 확인을 받은 뒤
   fireEvent.click(screen.getByRole("button", { name: "빠른 실행 (1)" }));
   fireEvent.click(screen.getByRole("button", { name: "바로 실행" }));
   expect(onClean).toHaveBeenCalledWith(["d1"], true);
+});
+
+test("영어에서는 디렉터리 목록에 한국어 문구가 없다", async () => {
+  setLanguage("en");
+  mock.listDirectories.mockResolvedValue([
+    directory({ presetId: "builtin:downloads" }),
+    directory({ id: "d2", path: "/Users/me/Gone", status: "missing" }),
+  ]);
+  mock.getSettings.mockResolvedValue({
+    historyRetention: { days: 30, minRuns: 100 },
+    quickRun: true,
+    language: "en",
+  });
+  render(
+    <DirectoriesPage onOpen={onOpen} onClean={onClean} onShowRun={onShowRun} />,
+  );
+
+  expect(
+    await screen.findByRole("button", { name: "Quick run (1)" }),
+  ).toBeTruthy();
+  expect(screen.getByText("Path not found")).toBeTruthy();
+  await screen.findByText("1,284 files · 1.5KB");
+  expect(koreanLeft(await mockedData(mock))).toEqual([]);
 });

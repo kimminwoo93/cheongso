@@ -7,6 +7,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as api from "../api";
+import { setLanguage } from "../i18n";
+import { koreanLeft, mockedData } from "../testing";
 import type { JournalEntry, Run } from "../api";
 import { HistoryPage } from "./HistoryPage";
 
@@ -209,4 +211,14 @@ test("여러 디렉터리를 정리한 실행은 디렉터리 하나만 되돌�
     await screen.findByText("1건을 원래 위치로 되돌렸습니다."),
   ).toBeTruthy();
   expect(mock.undoRun).toHaveBeenCalledWith("r1", "d2", expect.any(Function));
+});
+
+test("영어에서는 이력 화면에 한국어 문구가 없다", async () => {
+  setLanguage("en");
+  render(<HistoryPage />);
+
+  expect(await screen.findByRole("button", { name: "Undo all" })).toBeTruthy();
+  expect(await screen.findByText(/^\/data\/dl\/b\.txt → /)).toBeTruthy();
+  expect(screen.getByText("2 done · 0 skipped · 0 failed")).toBeTruthy();
+  expect(koreanLeft(await mockedData(mock))).toEqual([]);
 });

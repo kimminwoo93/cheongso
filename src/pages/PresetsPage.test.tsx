@@ -9,7 +9,15 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as api from "../api";
 import type { Plan } from "../api";
-import { builtInPreset, defaults, directory, userPreset } from "../testing";
+import { setLanguage } from "../i18n";
+import {
+  builtInPreset,
+  defaults,
+  directory,
+  koreanLeft,
+  mockedData,
+  userPreset,
+} from "../testing";
 import { PresetsPage } from "./PresetsPage";
 
 vi.mock("../api", async (importOriginal) => ({
@@ -460,4 +468,21 @@ test("기본 제공 프리셋도 살펴볼 수 있고, 작업이 없으면 살�
     await screen.findByRole("checkbox", { name: "① 중복 파일 제거" }),
   );
   expect(button("이 설정으로 살펴보기").disabled).toBe(true);
+});
+
+test("영어에서는 프리셋 편집 화면에 한국어 문구가 없다", async () => {
+  setLanguage("en");
+  render(<PresetsPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "내 프리셋" }));
+  await screen.findByRole("textbox", { name: "Name" });
+
+  // 세 작업을 모두 켜고 규칙을 하나 더해 편집 화면을 다 펼친다.
+  for (const title of [/Keep latest version/, /Sort into folders/])
+    fireEvent.click(screen.getByRole("checkbox", { name: title }));
+  fireEvent.click(screen.getByRole("button", { name: "+ Add rule" }));
+
+  expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+  expect(screen.getByLabelText("Rule 1: Target folder")).toBeTruthy();
+  // 알아보는 표기의 예로 일부러 둔 한글 하나만 남는다. (PRD-0008, 2026-12-06 결정)
+  expect(koreanLeft(await mockedData(mock))).toEqual(["복사본"]);
 });
