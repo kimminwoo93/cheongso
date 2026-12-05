@@ -5,10 +5,8 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::error::CoreError;
+use crate::lang::{Language, Variable};
 use crate::model::*;
-
-/// 분류 대상 폴더 경로에 쓸 수 있는 변수. (FR-0005-11/13)
-pub const VARIABLES: [&str; 5] = ["연도", "월", "일", "확장자", "범주"];
 
 pub const BUILT_IN_DOWNLOADS: &str = "builtin:downloads";
 pub const BUILT_IN_VERSIONS: &str = "builtin:versions";
@@ -40,8 +38,31 @@ pub fn is_built_in(id: &str) -> bool {
 }
 
 /// 기본 제공 프리셋. 수정할 수 없고 복제해서 쓴다. (FR-0002-25)
-pub fn built_ins() -> Vec<Preset> {
-    let categories = default_categories();
+/// 이름과 폴더 이름은 언어를 따른다. (FR-0008-07)
+pub fn built_ins(language: Language) -> Vec<Preset> {
+    let (downloads, versions) = match language {
+        Language::En => (
+            (
+                "Downloads cleanup",
+                "Sends duplicate files to the trash and sorts the rest into folders by type.",
+            ),
+            (
+                "Document versions",
+                "Keeps only the latest of several versions of the same file and moves the rest to an archive folder.",
+            ),
+        ),
+        Language::Ko => (
+            (
+                "다운로드 정리",
+                "중복 파일을 휴지통으로 보내고, 남은 파일을 종류별 폴더로 나눕니다.",
+            ),
+            (
+                "문서 버전 정리",
+                "같은 파일의 여러 버전 중 최신본만 남기고 나머지를 보관 폴더로 옮깁니다.",
+            ),
+        ),
+    };
+    let categories = default_categories(language);
     let rules = categories
         .iter()
         .enumerate()
@@ -56,25 +77,23 @@ pub fn built_ins() -> Vec<Preset> {
     vec![
         Preset {
             id: BUILT_IN_DOWNLOADS.into(),
-            name: "다운로드 정리".into(),
-            description: "중복 파일을 휴지통으로 보내고, 남은 파일을 종류별 폴더로 나눕니다."
-                .into(),
+            name: downloads.0.into(),
+            description: downloads.1.into(),
             built_in: true,
             dedupe: Some(default_dedupe()),
             versions: None,
             classify: Some(ClassifySettings {
                 rules,
-                ..default_classify()
+                ..default_classify(language)
             }),
         },
         Preset {
             id: BUILT_IN_VERSIONS.into(),
-            name: "문서 버전 정리".into(),
-            description: "같은 파일의 여러 버전 중 최신본만 남기고 나머지를 보관 폴더로 옮깁니다."
-                .into(),
+            name: versions.0.into(),
+            description: versions.1.into(),
             built_in: true,
             dedupe: None,
-            versions: Some(default_versions()),
+            versions: Some(default_versions(language)),
             classify: None,
         },
     ]
@@ -88,7 +107,7 @@ pub fn default_dedupe() -> DedupeSettings {
     }
 }
 
-pub fn default_versions() -> VersionSettings {
+pub fn default_versions(language: Language) -> VersionSettings {
     VersionSettings {
         markers: VersionMarkers {
             copy_number: true,
@@ -99,17 +118,21 @@ pub fn default_versions() -> VersionSettings {
             custom: Vec::new(),
         },
         keep_previous: 0,
-        archive_folder: "_이전 버전".into(),
+        archive_folder: match language {
+            Language::En => "_Old versions",
+            Language::Ko => "_이전 버전",
+        }
+        .into(),
         removal: VersionRemoval::Archive,
         strip_marker_from_latest: false,
     }
 }
 
 /// 규칙이 없는 분류 설정. 규칙은 사용자가 추가한다.
-pub fn default_classify() -> ClassifySettings {
+pub fn default_classify(language: Language) -> ClassifySettings {
     ClassifySettings {
         rules: Vec::new(),
-        categories: default_categories(),
+        categories: default_categories(language),
         unmatched: Unmatched::Leave,
         on_conflict: OnConflict::Rename,
         date_source: DateSource::Modified,
@@ -118,20 +141,38 @@ pub fn default_classify() -> ClassifySettings {
 }
 
 /// 기본 범주와 확장자 매핑. (FR-0005-05)
-pub fn default_categories() -> Vec<Category> {
+pub fn default_categories(language: Language) -> Vec<Category> {
+    let names = match language {
+        Language::En => [
+            "Documents",
+            "Images",
+            "Videos",
+            "Audio",
+            "Archives",
+            "Installers",
+        ],
+        Language::Ko => [
+            "문서",
+            "이미지",
+            "동영상",
+            "오디오",
+            "압축 파일",
+            "설치 파일",
+        ],
+    };
     let table: [(&str, &str); 6] = [
         (
-            "문서",
+            names[0],
             "pdf doc docx xls xlsx ppt pptx hwp hwpx txt md rtf csv odt ods odp pages numbers key epub",
         ),
         (
-            "이미지",
+            names[1],
             "jpg jpeg png gif bmp webp svg heic heif tif tiff ico raw psd ai",
         ),
-        ("동영상", "mp4 mov avi mkv wmv flv webm m4v"),
-        ("오디오", "mp3 wav flac aac m4a ogg wma"),
-        ("압축 파일", "zip rar 7z tar gz bz2 xz tgz alz egg"),
-        ("설치 파일", "dmg pkg exe msi deb rpm apk appimage"),
+        (names[2], "mp4 mov avi mkv wmv flv webm m4v"),
+        (names[3], "mp3 wav flac aac m4a ogg wma"),
+        (names[4], "zip rar 7z tar gz bz2 xz tgz alz egg"),
+        (names[5], "dmg pkg exe msi deb rpm apk appimage"),
     ];
     table
         .iter()
@@ -365,7 +406,7 @@ fn strip_variables(text: &str, allow_variables: bool) -> Result<String, InvalidR
         let after = &rest[open + 1..];
         let close = after.find('}').ok_or(InvalidReason::UnknownVariable)?;
         let name = &after[..close];
-        if !allow_variables || before.contains('}') || !VARIABLES.contains(&name) {
+        if !allow_variables || before.contains('}') || Variable::parse(name).is_none() {
             return Err(InvalidReason::UnknownVariable);
         }
         literal.push_str(before);
@@ -493,23 +534,87 @@ mod tests {
             reason("{연도}", false),
             Some(InvalidReason::UnknownVariable)
         );
-        assert_eq!(reason("{year}", true), Some(InvalidReason::UnknownVariable));
+        // 두 언어의 표기를 모두 받는다. 섞어 써도 된다. (FR-0008-09)
+        assert_eq!(reason("Photos/{year}/{month}/{day}", true), None);
+        assert_eq!(reason("{category}-{ext}", true), None);
+        assert_eq!(reason("{year}/{월}", true), None);
+        assert_eq!(
+            reason("{year}", false),
+            Some(InvalidReason::UnknownVariable)
+        );
+        assert_eq!(reason("{Year}", true), Some(InvalidReason::UnknownVariable));
+        assert_eq!(reason("{yyyy}", true), Some(InvalidReason::UnknownVariable));
         assert_eq!(reason("{연도", true), Some(InvalidReason::UnknownVariable));
         assert_eq!(reason("연도}", true), Some(InvalidReason::UnknownVariable));
     }
 
     #[test]
     fn built_in_presets_are_valid() {
-        for preset in built_ins() {
-            assert!(preset.built_in);
-            assert!(is_built_in(&preset.id));
-            assert_eq!(validate(&preset), Ok(()), "{}", preset.name);
+        for language in [Language::En, Language::Ko] {
+            for preset in built_ins(language) {
+                assert!(preset.built_in);
+                assert!(is_built_in(&preset.id));
+                assert_eq!(validate(&preset), Ok(()), "{}", preset.name);
+            }
         }
+    }
+
+    /// 기본 제공 프리셋은 언어마다 이름만 다르고 하는 일은 같다. (FR-0008-07)
+    #[test]
+    fn built_in_presets_differ_between_languages_only_in_names() {
+        let english = built_ins(Language::En);
+        let korean = built_ins(Language::Ko);
+        assert_eq!(english.len(), korean.len());
+        let has_korean = |text: &str| text.chars().any(|c| ('가'..='힣').contains(&c));
+
+        for (en, ko) in english.iter().zip(&korean) {
+            assert_eq!(en.id, ko.id);
+            assert!(
+                !has_korean(&serde_json::to_string(en).unwrap()),
+                "{}",
+                en.name
+            );
+            assert!(has_korean(&ko.name));
+            assert_eq!(en.dedupe, ko.dedupe);
+            assert_eq!(
+                en.versions.as_ref().map(|v| (&v.markers, &v.removal)),
+                ko.versions.as_ref().map(|v| (&v.markers, &v.removal))
+            );
+            let extensions = |preset: &Preset| {
+                preset.classify.as_ref().map(|classify| {
+                    classify
+                        .categories
+                        .iter()
+                        .map(|category| category.extensions.clone())
+                        .collect::<Vec<_>>()
+                })
+            };
+            assert_eq!(extensions(en), extensions(ko));
+        }
+        assert_eq!(
+            default_versions(Language::En).archive_folder,
+            "_Old versions"
+        );
+        let names: Vec<_> = default_categories(Language::En)
+            .into_iter()
+            .map(|category| category.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Documents",
+                "Images",
+                "Videos",
+                "Audio",
+                "Archives",
+                "Installers"
+            ]
+        );
     }
 
     #[test]
     fn normalize_cleans_extensions_and_assigns_rule_ids() {
-        let mut preset = built_ins().remove(0);
+        let mut preset = built_ins(crate::Language::Ko).remove(0);
         let classify = preset.classify.as_mut().unwrap();
         classify.rules = vec![ClassifyRule {
             id: String::new(),
@@ -535,7 +640,7 @@ mod tests {
     }
 
     fn with_rule(conditions: Vec<Condition>, target: &str) -> Preset {
-        let mut preset = built_ins().remove(0);
+        let mut preset = built_ins(crate::Language::Ko).remove(0);
         preset.classify.as_mut().unwrap().rules = vec![ClassifyRule {
             id: "r".into(),
             conditions,
@@ -556,7 +661,7 @@ mod tests {
     fn validate_reports_the_offending_field() {
         let category = |name: &str| Condition::Category { name: name.into() };
 
-        let mut unnamed = built_ins().remove(0);
+        let mut unnamed = built_ins(crate::Language::Ko).remove(0);
         unnamed.name = " ".into();
         assert_eq!(
             invalid_reason(&unnamed),
@@ -618,7 +723,7 @@ mod tests {
             ))
         );
         let custom = |patterns: &[&str]| {
-            let mut preset = built_ins().remove(1);
+            let mut preset = built_ins(crate::Language::Ko).remove(1);
             preset.versions.as_mut().unwrap().markers.custom =
                 patterns.iter().map(|p| p.to_string()).collect();
             preset
@@ -678,7 +783,7 @@ mod tests {
             regex(r"^\d+ $")
         );
 
-        let mut versions = built_ins().remove(1);
+        let mut versions = built_ins(crate::Language::Ko).remove(1);
         versions.versions.as_mut().unwrap().archive_folder = "/tmp/old".into();
         assert_eq!(
             invalid_reason(&versions),
@@ -688,7 +793,7 @@ mod tests {
 
     #[test]
     fn validate_rejects_duplicate_category_names() {
-        let mut preset = built_ins().remove(0);
+        let mut preset = built_ins(crate::Language::Ko).remove(0);
         let classify = preset.classify.as_mut().unwrap();
         let first = classify.categories[0].clone();
         classify.categories.push(first);

@@ -6,10 +6,10 @@ import type { DirectoryStats, DirectoryView, Preset } from "../api";
 import { isApiError } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { formatBytes, formatCount, formatDateTime } from "../format";
-import { describeError, ko } from "../i18n/ko";
+import { describeError, strings } from "../i18n";
 import { plainText } from "../plainText";
 
-const t = ko.directories;
+const t = strings.directories;
 
 type StatsState = DirectoryStats | "loading" | "failed";
 
@@ -210,7 +210,9 @@ export function DirectoriesPage({ onOpen, onClean, onShowRun }: Props) {
         </p>
       )}
 
-      {directories === null && <p className="muted">{ko.common.loading}</p>}
+      {directories === null && (
+        <p className="muted">{strings.common.loading}</p>
+      )}
 
       {directories !== null && directories.length === 0 && (
         <div className="empty">
@@ -403,14 +405,16 @@ function DirectoryRow({
             <button
               type="button"
               className="link title-link"
-              title={ko.browser.openDirectory(directory.alias)}
+              title={strings.browser.openDirectory(directory.alias)}
               onClick={onOpen}
             >
               {directory.alias}
             </button>
           )}
           {unavailable && (
-            <span className="badge warning">{ko.status[directory.status]}</span>
+            <span className="badge warning">
+              {strings.status[directory.status]}
+            </span>
           )}
         </div>
         <code className="path" title={directory.path}>
@@ -446,21 +450,21 @@ function DirectoryRow({
         </div>
         {!unavailable &&
           (directory.lastRun === null ? (
-            <span className="muted">{ko.clean.lastRunNone}</span>
+            <span className="muted">{strings.clean.lastRunNone}</span>
           ) : (
             <button
               type="button"
               className="link last-run"
               onClick={() => onShowRun(directory.lastRun!.runId)}
             >
-              {ko.clean.lastRun(
+              {strings.clean.lastRun(
                 formatDateTime(directory.lastRun.finishedMs),
                 formatCount(directory.lastRun.summary.done),
               )}
               {directory.lastRun.summary.reclaimedBytes > 0 &&
-                ` · ${ko.clean.reclaimed(formatBytes(directory.lastRun.summary.reclaimedBytes))}`}
+                ` · ${strings.clean.reclaimed(formatBytes(directory.lastRun.summary.reclaimedBytes))}`}
               {directory.lastRun.undone !== "no" &&
-                ` · ${ko.clean.lastRunUndone[directory.lastRun.undone]}`}
+                ` · ${strings.clean.lastRunUndone[directory.lastRun.undone]}`}
             </button>
           ))}
       </div>
@@ -469,11 +473,13 @@ function DirectoryRow({
           type="button"
           className="primary clean"
           disabled={directory.presetId === null}
-          title={directory.presetId === null ? ko.clean.needsPreset : undefined}
-          aria-label={`${directory.alias} ${ko.clean.run}`}
+          title={
+            directory.presetId === null ? strings.clean.needsPreset : undefined
+          }
+          aria-label={`${directory.alias} ${strings.clean.run}`}
           onClick={onClean}
         >
-          {ko.clean.run}
+          {strings.clean.run}
         </button>
       )}
       <details className="menu">

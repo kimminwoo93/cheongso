@@ -12,6 +12,7 @@
 | [0005](0005-auto-classification.md)        | 파일 자동 분류           | Approved |
 | [0006](0006-batch-processing.md)           | 일괄 처리                | Approved |
 | [0007](0007-directory-browser.md)          | 디렉터리 내용 보기       | Approved |
+| [0008](0008-language-setting.md)           | 언어 설정                | Approved |
 
 ## 작성 규칙
 

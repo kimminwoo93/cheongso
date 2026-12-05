@@ -1,3 +1,5 @@
+import { strings } from "./i18n";
+
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
 
 /** 1536 → "1.5KB" */
@@ -26,16 +28,35 @@ export function formatDateTime(ms: number): string {
   return `${formatDate(ms)} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-/** 걸린 시간. 1분 미만은 초, 그 이상은 분과 초. */
+/** 걸린 시간. 1분 미만은 초, 그 이상은 분과 초. 표기는 언어를 따른다. (FR-0008-06) */
 export function formatDuration(ms: number): string {
+  const t = strings.format;
   const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 60) return `${seconds}초`;
-  const minutes = Math.floor(seconds / 60);
-  return seconds % 60 === 0 ? `${minutes}분` : `${minutes}분 ${seconds % 60}초`;
+  if (seconds < 60) return t.seconds(String(seconds));
+  const minutes = t.minutes(formatCount(Math.floor(seconds / 60)));
+  return seconds % 60 === 0
+    ? minutes
+    : `${minutes} ${t.seconds(String(seconds % 60))}`;
+}
+
+const collators = new Map<string, Intl.Collator>();
+
+/** 이름 순서. 숫자는 크기로 비교하고(2 < 10) 대소문자는 가리지 않는다. 정렬 규칙은 언어를 따른다. */
+export function compareNames(a: string, b: string): number {
+  const locale = strings.format.locale;
+  let collator = collators.get(locale);
+  if (collator === undefined) {
+    collator = new Intl.Collator(locale, {
+      numeric: true,
+      sensitivity: "base",
+    });
+    collators.set(locale, collator);
+  }
+  return collator.compare(a, b);
 }
 
 export function formatCount(count: number): string {
-  return count.toLocaleString("ko-KR");
+  return count.toLocaleString(strings.format.locale);
 }
 
 /** "pdf, .Docx ,," → ["pdf", ".Docx"]. 정리는 코어가 한다. */

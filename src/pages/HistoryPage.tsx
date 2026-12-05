@@ -5,10 +5,10 @@ import * as api from "../api";
 import type { JournalEntry, Run, RunDirectory } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { formatBytes, formatCount, formatDateTime } from "../format";
-import { describeError, ko } from "../i18n/ko";
+import { describeError, strings } from "../i18n";
 import { summaryLine, totals } from "../report";
 
-const t = ko.history;
+const t = strings.history;
 
 /** 한 번에 그리는 항목 수. */
 const ENTRY_LIMIT = 500;
@@ -81,9 +81,9 @@ export function HistoryPage({ initialRunId = null }: Props) {
       );
       setEntries(await api.historyEntries(run.id));
       setMessage(
-        ko.clean.undone(formatCount(report.restored)) +
+        strings.clean.undone(formatCount(report.restored)) +
           (report.problems.length > 0
-            ? ` ${ko.clean.undoProblems(formatCount(report.problems.length))}`
+            ? ` ${strings.clean.undoProblems(formatCount(report.problems.length))}`
             : ""),
       );
     } catch (e) {
@@ -102,7 +102,7 @@ export function HistoryPage({ initialRunId = null }: Props) {
         <header className="page-header">
           <h1>{t.title}</h1>
         </header>
-        {runs === null && <p className="muted">{ko.common.loading}</p>}
+        {runs === null && <p className="muted">{strings.common.loading}</p>}
         {runs?.length === 0 && <p className="muted">{t.empty}</p>}
         <ul className="preset-list">
           {runs?.map((run) => (
@@ -153,13 +153,13 @@ export function HistoryPage({ initialRunId = null }: Props) {
               </button>
             </header>
             <p>
-              {ko.clean.resultSummary(
+              {strings.clean.resultSummary(
                 formatCount(totals(selected).done),
                 formatCount(totals(selected).skipped),
                 formatCount(totals(selected).failed),
               )}
               {totals(selected).reclaimedBytes > 0 &&
-                ` · ${ko.clean.reclaimed(formatBytes(totals(selected).reclaimedBytes))}`}
+                ` · ${strings.clean.reclaimed(formatBytes(totals(selected).reclaimedBytes))}`}
             </p>
             {selected.directories.length > 1 && (
               <ul className="run-directories">
@@ -186,7 +186,9 @@ export function HistoryPage({ initialRunId = null }: Props) {
                 ))}
               </ul>
             )}
-            {entries === null && <p className="muted">{ko.common.loading}</p>}
+            {entries === null && (
+              <p className="muted">{strings.common.loading}</p>
+            )}
             <ul className="problems entries">
               {visible.slice(0, ENTRY_LIMIT).map((entry) => (
                 <EntryRow key={entry.seq} entry={entry} />
@@ -208,12 +210,12 @@ export function HistoryPage({ initialRunId = null }: Props) {
               ? t.undoTitle(formatCount(selected.undoable))
               : t.undoDirectoryTitle(confirming.directory.alias)
           }
-          confirmLabel={ko.clean.undo}
+          confirmLabel={strings.clean.undo}
           onCancel={() => setConfirming(null)}
           onConfirm={() => void undo(selected, confirming.directory)}
         >
           {selected.trashed > 0 && (
-            <p>{ko.clean.trashedHint(formatCount(selected.trashed))}</p>
+            <p>{strings.clean.trashedHint(formatCount(selected.trashed))}</p>
           )}
         </ConfirmDialog>
       )}
@@ -235,9 +237,9 @@ function EntryRow({ entry }: { entry: JournalEntry }) {
   if (entry.undone) status = t.undoneEntry;
   else if (result.status === "pending") status = t.pendingEntry;
   else if (result.status === "skipped")
-    status = `${ko.clean.skippedLabel}: ${ko.clean.skipReason[result.reason]}`;
+    status = `${strings.clean.skippedLabel}: ${strings.clean.skipReason[result.reason]}`;
   else if (result.status === "failed")
-    status = `${ko.clean.failedLabel}: ${result.detail}`;
+    status = `${strings.clean.failedLabel}: ${result.detail}`;
   return (
     <li>
       <span className="tag">{t.actions[action.kind]}</span>

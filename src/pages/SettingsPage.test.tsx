@@ -8,6 +8,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as api from "../api";
+import type { Settings } from "../api";
+import { getLanguage } from "../i18n";
 import { SettingsPage } from "./SettingsPage";
 
 vi.mock("../api", () => ({
@@ -21,9 +23,10 @@ vi.mock("../api", () => ({
 
 const mock = vi.mocked(api);
 
-const settings = (days: number, minRuns: number) => ({
+const settings = (days: number, minRuns: number): Settings => ({
   historyRetention: { days, minRuns },
   quickRun: false,
+  language: "ko",
 });
 
 const show = () => render(<SettingsPage coreVersion="0.1.0" />);
@@ -58,6 +61,7 @@ test("빠른 실행은 꺼져 있고, 켜면 다른 설정은 그대로 두고 �
     expect(mock.saveSettings).toHaveBeenCalledWith({
       historyRetention: { days: 90, minRuns: 5 },
       quickRun: true,
+      language: "ko",
     }),
   );
   await waitFor(() => expect(toggle.checked).toBe(true));
@@ -86,6 +90,7 @@ test("저장 응답이 오기 전에 다른 항목을 저장해도 앞서 고친
   expect(mock.saveSettings).toHaveBeenLastCalledWith({
     historyRetention: { days: 365, minRuns: 100 },
     quickRun: true,
+    language: "ko",
   });
   pending.forEach((resolve) => resolve(undefined));
   await waitFor(() => expect(toggle.checked).toBe(true));
@@ -242,4 +247,42 @@ test("해시 캐시를 지우고 데이터 폴더를 연다", async () => {
   fireEvent.click(screen.getByRole("button", { name: "데이터 폴더 열기" }));
   await waitFor(() => expect(mock.revealData).toHaveBeenCalled());
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+});
+
+test("언어를 고르면 저장하고 그 자리에서 화면이 바뀐다", async () => {
+  show();
+  const select = await screen.findByRole<HTMLSelectElement>("combobox", {
+    name: "언어",
+  });
+  await waitFor(() => expect(select.value).toBe("ko"));
+  // 선택지는 각 언어의 이름 그대로다. 지금 언어를 못 읽어도 고를 수 있다.
+  expect(within(select).getByRole("option", { name: "English" })).toBeTruthy();
+  expect(within(select).getByRole("option", { name: "한국어" })).toBeTruthy();
+
+  fireEvent.change(select, { target: { value: "en" } });
+
+  await waitFor(() =>
+    expect(mock.saveSettings).toHaveBeenCalledWith({
+      historyRetention: { days: 30, minRuns: 100 },
+      quickRun: false,
+      language: "en",
+    }),
+  );
+  await waitFor(() => expect(getLanguage()).toBe("en"));
+  expect(document.documentElement.lang).toBe("en");
+});
+
+test("언어를 저장하지 못하면 화면의 언어를 바꾸지 않는다", async () => {
+  mock.saveSettings.mockRejectedValue({ code: "storage", detail: "disk full" });
+  show();
+  const select = await screen.findByRole<HTMLSelectElement>("combobox", {
+    name: "언어",
+  });
+  await waitFor(() => expect(select.value).toBe("ko"));
+
+  fireEvent.change(select, { target: { value: "en" } });
+
+  expect((await screen.findByRole("alert")).textContent).toContain("disk full");
+  expect(getLanguage()).toBe("ko");
+  expect(select.value).toBe("ko");
 });

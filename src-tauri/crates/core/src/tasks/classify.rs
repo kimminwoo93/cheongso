@@ -16,6 +16,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::capture;
 use crate::error::CoreError;
 use crate::job::{Job, Progress, Stage};
+use crate::lang::{self, Language, Variable};
 use crate::model::{
     ClassifyRule, ClassifySettings, Condition, DateSource, NameMatch, OnConflict, Removal,
     Unmatched,
@@ -24,13 +25,6 @@ use crate::name;
 use crate::preset;
 use crate::scan::{self, FileEntry};
 use crate::tasks::dedupe;
-
-/// 어떤 범주에도 속하지 않는 확장자의 `{범주}` 값.
-const OTHER_CATEGORY: &str = "기타";
-/// 기준 날짜로 채우는 변수.
-const DATE_VARIABLES: [&str; 3] = ["{연도}", "{월}", "{일}"];
-/// 확장자가 없는 파일의 `{확장자}` 값.
-const NO_EXTENSION: &str = "확장자 없음";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,6 +123,8 @@ pub struct Carried {
     pub captured: Captures,
     /// 진행 상황에 보일 디렉터리 이름.
     pub directory: String,
+    /// 범주에 들지 않거나 확장자가 없는 파일의 폴더 이름에 쓸 언어. (FR-0008-10)
+    pub language: Language,
 }
 
 /// 분류 계획을 만든다. `files` 중 `root` 바로 아래의 파일만 대상이다.
@@ -189,7 +185,13 @@ pub fn plan<'a>(
                                 .current(&file.name),
                         );
                     }
-                    resolve_folder(template, file, settings, &mut plan.captured)
+                    resolve_folder(
+                        template,
+                        file,
+                        settings,
+                        carried.language,
+                        &mut plan.captured,
+                    )
                 }
                 None => None,
             },
@@ -462,6 +464,7 @@ fn resolve_folder(
     template: &str,
     file: &FileEntry,
     settings: &ClassifySettings,
+    language: Language,
     captured: &mut Captures,
 ) -> Option<String> {
     let extension = extension_of(file);
@@ -470,7 +473,9 @@ fn resolve_folder(
         DateSource::Created => file.created_ms.unwrap_or(file.modified_ms),
     };
     // 파일은 날짜 변수를 쓰는 폴더로 갈 때만 연다. (NFR-0005-02)
-    let uses_date = DATE_VARIABLES.iter().any(|name| template.contains(name));
+    let uses_date = lang::variables_in(template)
+        .iter()
+        .any(|v| matches!(v, Variable::Year | Variable::Month | Variable::Day));
     let taken = if uses_date && settings.date_source == DateSource::Captured {
         *captured
             .entry(file.path.clone())
@@ -485,15 +490,17 @@ fn resolve_folder(
             (date.year(), date.month(), date.day())
         }
     };
-    let folder = template
-        .replace("{연도}", &format!("{year:04}"))
-        .replace("{월}", &format!("{month:02}"))
-        .replace("{일}", &format!("{day:02}"))
-        .replace("{확장자}", extension.as_deref().unwrap_or(NO_EXTENSION))
-        .replace(
-            "{범주}",
-            category_of(extension.as_deref(), settings).unwrap_or(OTHER_CATEGORY),
-        );
+    let folder = lang::fill_variables(template, |variable| match variable {
+        Variable::Year => format!("{year:04}"),
+        Variable::Month => format!("{month:02}"),
+        Variable::Day => format!("{day:02}"),
+        Variable::Extension => extension
+            .clone()
+            .unwrap_or_else(|| language.no_extension().to_string()),
+        Variable::Category => category_of(extension.as_deref(), settings)
+            .unwrap_or(language.other_category())
+            .to_string(),
+    });
     clean_folder(&folder)
 }
 
@@ -518,19 +525,23 @@ mod tests {
 
     /// 기본 프리셋의 분류 설정: 범주마다 같은 이름의 폴더로.
     fn defaults() -> ClassifySettings {
-        preset::built_ins().remove(0).classify.unwrap()
+        preset::built_ins(crate::Language::Ko)
+            .remove(0)
+            .classify
+            .unwrap()
     }
 
     fn with_rules(rules: Vec<ClassifyRule>) -> ClassifySettings {
         ClassifySettings {
             rules,
-            ..preset::default_classify()
+            ..preset::default_classify(crate::Language::Ko)
         }
     }
 
     fn carried(overrides: &HashMap<PathBuf, Override>) -> Carried {
         Carried {
             overrides: overrides.clone(),
+            language: crate::Language::Ko,
             ..Carried::default()
         }
     }
@@ -793,7 +804,7 @@ mod tests {
             "{범주}/{확장자}",
         );
         let mut settings = with_rules(vec![by_date, by_kind]);
-        settings.categories = preset::default_categories();
+        settings.categories = preset::default_categories(crate::Language::Ko);
 
         let result = planned(temp.path(), &settings);
 
@@ -894,6 +905,7 @@ mod tests {
             None,
             Carried {
                 captured,
+                language: crate::Language::Ko,
                 ..Carried::default()
             },
             at(12, 31),
@@ -917,7 +929,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         write_bytes(temp.path(), "여행.jpg", &jpeg("2021:07:04 09:30:00"), 12, 3);
         let mut settings = with_rules(vec![rule("r1", vec![category("이미지")], "사진")]);
-        settings.categories = preset::default_categories();
+        settings.categories = preset::default_categories(crate::Language::Ko);
         settings.date_source = DateSource::Captured;
 
         let mut result = planned(temp.path(), &settings);
@@ -1268,5 +1280,75 @@ mod tests {
             (plan.moves[1].name.as_str(), plan.moves[1].conflict),
             ("b.pdf", None)
         );
+    }
+
+    /// 영어에서는 폴더 이름이 영어로 만들어지고, 변수는 어느 표기로 적어도 같다. (FR-0008-07/09/10)
+    #[test]
+    fn english_names_are_used_for_folders_when_the_language_is_english() {
+        let temp = TempDir::new().unwrap();
+        write(temp.path(), "IMG_1.JPG", 3, 1);
+        write(temp.path(), "notes.xyz", 3, 1);
+        write(temp.path(), "README", 3, 1);
+        let everything = || {
+            vec![Condition::Size {
+                min_bytes: Some(0),
+                max_bytes: None,
+            }]
+        };
+        let plan_in = |language: Language, target: &str| {
+            let settings = ClassifySettings {
+                rules: vec![rule("r", everything(), target)],
+                ..preset::default_classify(language)
+            };
+            let job = Job::silent();
+            let files = scan::collect(temp.path(), true, &[], &job, "t").unwrap();
+            let carried = Carried {
+                language,
+                ..Carried::default()
+            };
+            let plan = plan(
+                &files,
+                temp.path(),
+                &settings,
+                None,
+                carried,
+                at(12, 31),
+                &job,
+            )
+            .unwrap();
+            Planned { plan }
+        };
+
+        for target in ["{category}/{ext}", "{범주}/{확장자}", "{category}/{확장자}"] {
+            let english = plan_in(Language::En, target);
+            assert_eq!(
+                english.target_of("IMG_1.JPG").as_deref(),
+                Some("Images/jpg/IMG_1.JPG"),
+                "{target}"
+            );
+            assert_eq!(
+                english.target_of("notes.xyz").as_deref(),
+                Some("Other/xyz/notes.xyz")
+            );
+            assert_eq!(
+                english.target_of("README").as_deref(),
+                Some("Other/No extension/README")
+            );
+
+            let korean = plan_in(Language::Ko, target);
+            assert_eq!(
+                korean.target_of("IMG_1.JPG").as_deref(),
+                Some("이미지/jpg/IMG_1.JPG")
+            );
+            assert_eq!(
+                korean.target_of("README").as_deref(),
+                Some("기타/확장자 없음/README")
+            );
+        }
+
+        // 날짜 변수도 두 표기가 같은 폴더가 된다.
+        let by_year = |target: &str| plan_in(Language::En, target).target_of("README");
+        assert!(by_year("{year}/{month}").is_some());
+        assert_eq!(by_year("{year}/{month}"), by_year("{연도}/{월}"));
     }
 }

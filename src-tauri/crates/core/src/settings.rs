@@ -5,6 +5,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
+use crate::lang::Language;
 use crate::store;
 
 /// 실행 이력을 얼마나 남길지. 기간 안의 실행과 최근 `min_runs`건을 모두 남긴다. (PRD-0000 Q3)
@@ -41,6 +42,8 @@ pub struct Settings {
     pub history_retention: Retention,
     /// 미리보기 없이 바로 실행하는 "빠른 실행"을 쓸 수 있게 한다. 기본은 꺼짐. (FR-0006-14)
     pub quick_run: bool,
+    /// 화면과 알림, 기본 제공 프리셋이 쓰는 언어. 기본은 영어. (PRD-0008)
+    pub language: Language,
 }
 
 /// 저장 형식. 항목이 빠졌거나 모르는 항목이 있으면 읽지 않는다.
@@ -53,6 +56,9 @@ struct SettingsFile {
     /// 이 항목이 생기기 전에 저장한 파일에는 없다. 없으면 꺼진 것으로 읽는다.
     #[serde(default)]
     quick_run: bool,
+    /// 이 항목이 생기기 전에 저장한 파일에는 없다. 없으면 영어로 읽는다. (FR-0008-02)
+    #[serde(default)]
+    language: Language,
 }
 
 impl Settings {
@@ -65,6 +71,7 @@ impl Settings {
         let settings = Self {
             history_retention: file.history_retention,
             quick_run: file.quick_run,
+            language: file.language,
         };
         settings.validate()?;
         Ok(settings)
@@ -76,6 +83,7 @@ impl Settings {
             format_version: store::FORMAT_VERSION,
             history_retention: self.history_retention,
             quick_run: self.quick_run,
+            language: self.language,
         };
         store::write(&data_dir.join("settings.json"), &file)
     }
@@ -100,6 +108,7 @@ mod tests {
         Settings {
             history_retention: Retention { days, min_runs },
             quick_run: false,
+            language: Language::En,
         }
     }
 
@@ -193,5 +202,48 @@ mod tests {
         };
         on.save(temp.path()).unwrap();
         assert_eq!(Settings::load(temp.path()).unwrap(), on);
+    }
+
+    #[test]
+    fn the_language_is_english_until_chosen_and_older_files_still_load() {
+        let temp = TempDir::new().unwrap();
+        assert_eq!(Settings::load(temp.path()).unwrap().language, Language::En);
+
+        // 이 항목이 생기기 전에 저장한 파일. 다른 설정은 그대로 읽힌다. (FR-0008-02, NFR-0008-02)
+        fs::write(
+            temp.path().join("settings.json"),
+            r#"{"formatVersion":1,"historyRetention":{"days":90,"minRuns":5},"quickRun":true}"#,
+        )
+        .unwrap();
+        let loaded = Settings::load(temp.path()).unwrap();
+        assert_eq!(loaded.language, Language::En);
+        assert_eq!(
+            loaded.history_retention,
+            Retention {
+                days: 90,
+                min_runs: 5
+            }
+        );
+        assert!(loaded.quick_run);
+
+        let korean = Settings {
+            language: Language::Ko,
+            ..loaded
+        };
+        korean.save(temp.path()).unwrap();
+        assert_eq!(Settings::load(temp.path()).unwrap(), korean);
+        let saved = fs::read_to_string(temp.path().join("settings.json")).unwrap();
+        assert!(saved.contains(r#""language":"ko""#) || saved.contains(r#""language": "ko""#));
+    }
+
+    #[test]
+    fn an_unknown_language_is_not_read_as_the_default() {
+        let temp = TempDir::new().unwrap();
+        fs::write(
+            temp.path().join("settings.json"),
+            r#"{"formatVersion":1,"historyRetention":{"days":90,"minRuns":5},"language":"fr"}"#,
+        )
+        .unwrap();
+        assert!(Settings::load(temp.path()).is_err());
     }
 }

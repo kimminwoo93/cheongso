@@ -352,12 +352,17 @@ export type InvalidReason =
   | "invalidPattern"
   | "matchesEmpty";
 
+/** 화면과 알림, 기본 제공 프리셋이 쓰는 언어. src-tauri/crates/core/src/lang.rs (PRD-0008) */
+export type Language = "en" | "ko";
+
 /** 앱 설정. src-tauri/crates/core/src/settings.rs */
 export type Settings = {
   /** 기간 안의 실행과 최근 minRuns건을 모두 남긴다. */
   historyRetention: { days: number; minRuns: number };
   /** 미리보기 없이 바로 실행하는 "빠른 실행"을 쓸 수 있는가. (FR-0006-14) */
   quickRun: boolean;
+  /** 저장된 값이 없으면 영어다. (FR-0008-02) */
+  language: Language;
 };
 
 /** 코어가 돌려주는 오류. src-tauri/crates/core/src/error.rs */

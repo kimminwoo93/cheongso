@@ -15,6 +15,7 @@ use crate::guard::{self, DirectoryStatus, Policy};
 use crate::hash_cache::HashCache;
 use crate::history::Task;
 use crate::job::Job;
+use crate::lang::Language;
 use crate::model::{
     ClassifySettings, DedupeKeep, DedupeSettings, Directory, Preset, Removal, VersionRemoval,
     VersionSettings,
@@ -37,6 +38,9 @@ pub struct Plan {
     pub overlaps: Vec<Overlap>,
     /// 디렉터리 사이의 중복. 사용자가 찾으라고 했을 때만 있다. (FR-0004-06)
     pub cross: Option<CrossPlan>,
+    /// 계획을 만들 때의 언어. 프리셋을 바꿔 다시 살펴볼 때도 이 언어를 쓴다. (FR-0008-14)
+    #[serde(skip)]
+    pub language: Language,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -134,6 +138,8 @@ struct Context {
     min_dedupe_bytes: u64,
     /// 이 디렉터리의 보관 폴더들. 스캔에서 건너뛴다.
     archive_roots: Vec<PathBuf>,
+    /// 계획을 만들 때의 언어.
+    language: Language,
     /// 사용자가 버전 그룹에 한 편집. 그룹 ID로 찾는다. 계획을 다시 계산해도 남는다.
     version_edits: HashMap<String, VersionEdit>,
     /// 사용자가 분류 항목에 한 편집. 파일 경로로 찾는다. 항목이 계획에서 빠졌다가
@@ -259,6 +265,9 @@ pub enum PlanEdit {
 pub struct Target {
     pub directory: Directory,
     pub preset: Option<Preset>,
+    /// 계획이 만들어 내는 폴더 이름의 언어. 계획에 남아, 만든 뒤에 설정을 바꿔도
+    /// 미리보기에 보인 이름 그대로 실행한다. (FR-0008-10/14)
+    pub language: Language,
 }
 
 /// 디렉터리들을 스캔해 계획을 만든다. 파일을 변경하지 않는다.
@@ -280,6 +289,10 @@ pub fn create(targets: &[Target], cache: &HashCache, job: &Job) -> Result<Plan, 
         overlaps: overlaps(&directories),
         directories,
         cross: None,
+        language: targets
+            .first()
+            .map(|target| target.language)
+            .unwrap_or_default(),
     })
 }
 
@@ -396,6 +409,7 @@ fn plan_directory(
         duplicates: preset.dedupe.as_ref().map(|dedupe| dedupe.removal.clone()),
         min_dedupe_bytes: preset.dedupe.as_ref().map_or(0, |d| d.min_size_bytes),
         archive_roots: skip_dirs,
+        language: target.language,
         version_edits: HashMap::new(),
         overrides: HashMap::new(),
     });
@@ -584,6 +598,7 @@ impl DirectoryPlan {
                 compared,
                 captured,
                 directory: self.alias.clone(),
+                language: context.language,
             },
             context.now_ms,
             job,
@@ -806,6 +821,12 @@ impl Plan {
         if target.preset.is_none() {
             return Err(CoreError::PresetNotFound);
         }
+        // 그 사이 언어 설정이 바뀌었어도 이 계획의 다른 디렉터리와 같은 언어로 만든다.
+        let target = &Target {
+            directory: target.directory.clone(),
+            preset: target.preset.clone(),
+            language: self.language,
+        };
         let planned = plan_or_skip(target, cache, job);
         cache.save();
         let mut planned = planned?;
@@ -1056,6 +1077,7 @@ mod tests {
 
     fn target(root: &std::path::Path, preset: Option<Preset>) -> Target {
         Target {
+            language: crate::Language::Ko,
             directory: Directory {
                 id: "d1".into(),
                 path: root.to_path_buf(),
@@ -1069,13 +1091,13 @@ mod tests {
 
     /// 기본 "다운로드 정리"에서 분류를 끈 것. 중복 제거만 본다.
     fn downloads_preset() -> Preset {
-        let mut preset = preset::built_ins().remove(0);
+        let mut preset = preset::built_ins(crate::Language::Ko).remove(0);
         preset.classify = None;
         preset
     }
 
     fn classify_preset() -> Preset {
-        let mut preset = preset::built_ins().remove(0);
+        let mut preset = preset::built_ins(crate::Language::Ko).remove(0);
         preset.dedupe = None;
         preset
     }
@@ -1158,7 +1180,7 @@ mod tests {
             unmatched: crate::model::Unmatched::Move {
                 folder: "기타".into(),
             },
-            ..preset::default_classify()
+            ..preset::default_classify(crate::Language::Ko)
         });
         assert_eq!(
             skipped(target(temp.path(), Some(broken))),
@@ -1287,7 +1309,7 @@ mod tests {
     use crate::tasks::versions::tests::write;
 
     fn versions_preset() -> Preset {
-        preset::built_ins().remove(1)
+        preset::built_ins(crate::Language::Ko).remove(1)
     }
 
     fn both_preset() -> Preset {
@@ -1498,7 +1520,7 @@ mod tests {
         fs::write(temp.path().join("x (1).pdf"), "same").unwrap();
         write(temp.path(), "보고서_v1.pdf", 11, 1);
         write(temp.path(), "보고서_v2.pdf", 11, 2);
-        let mut preset = preset::built_ins().remove(0);
+        let mut preset = preset::built_ins(crate::Language::Ko).remove(0);
         preset.versions = versions_preset().versions;
 
         let mut plan = make(target(temp.path(), Some(preset)));
@@ -1557,7 +1579,10 @@ mod tests {
         fs::write(temp.path().join("a.pdf"), "a").unwrap();
         fs::write(temp.path().join("x.bin"), "dup").unwrap();
         fs::write(temp.path().join("y.bin"), "dup").unwrap();
-        let mut plan = make(target(temp.path(), Some(preset::built_ins().remove(0))));
+        let mut plan = make(target(
+            temp.path(),
+            Some(preset::built_ins(crate::Language::Ko).remove(0)),
+        ));
         plan.apply(PlanEdit::Target {
             directory_id: "d1".into(),
             move_id: move_id(&plan, "a.pdf"),
@@ -1629,7 +1654,7 @@ mod tests {
         }
         write(temp.path(), "보고서_v1.pdf", 11, 1);
         write(temp.path(), "보고서_v2.pdf", 11, 2);
-        let mut preset = preset::built_ins().remove(0);
+        let mut preset = preset::built_ins(crate::Language::Ko).remove(0);
         preset.versions = versions_preset().versions;
         let mut plan = make(target(temp.path(), Some(preset)));
         let names = |plan: &Plan| -> Vec<String> {
@@ -1852,7 +1877,10 @@ mod tests {
         fs::write(temp.path().join("a.pdf"), "same").unwrap();
         fs::write(temp.path().join("b.pdf"), "twin").unwrap();
         fs::write(temp.path().join("b (1).pdf"), "twin").unwrap();
-        let mut made = target(temp.path(), Some(preset::built_ins().remove(0)));
+        let mut made = target(
+            temp.path(),
+            Some(preset::built_ins(crate::Language::Ko).remove(0)),
+        );
         made.directory.include_subdirs = false;
         let mut plan = make(made);
         let conflict = |plan: &Plan| {

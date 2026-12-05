@@ -1,7 +1,7 @@
-// 사용자에게 보이는 문자열. (NFR-0000-06)
+// 사용자에게 보이는 문자열, 한국어. (NFR-0000-06, PRD-0008)
+// 항목을 더하거나 빼면 `en.ts`도 함께 고친다. 맞지 않으면 타입 검사에서 걸린다.
 
 import type {
-  ApiError,
   DedupeKeep,
   DirectoryStatus,
   Exclusion,
@@ -261,6 +261,9 @@ export const ko = {
     cacheHint:
       "해시 캐시를 지우면 다음 중복 검사가 느려질 뿐 다른 영향은 없습니다.",
     cacheCleared: "해시 캐시를 지웠습니다.",
+    languageTitle: "언어",
+    languageHint:
+      "바꾸면 바로 적용됩니다. 기본 제공 프리셋이 만드는 폴더 이름도 함께 바뀝니다(예: 문서 ↔ Documents). 이미 정리한 디렉터리를 다른 언어로 다시 정리하면 두 이름의 폴더가 나란히 생길 수 있습니다. 직접 만든 프리셋과 이미 있는 폴더는 바뀌지 않습니다.",
     aboutTitle: "정보",
     versions: (app: string, core: string) => `청소 ${app} · 코어 ${core}`,
   },
@@ -287,6 +290,7 @@ export const ko = {
   browser: {
     back: "디렉터리",
     refresh: "새로 고침",
+    location: "현재 위치",
     filter: "이름으로 거르기",
     showExcluded: "제외되는 항목 표시",
     columns: {
@@ -402,6 +406,12 @@ export const ko = {
       endsWith: "끝",
       regex: "정규식",
     } satisfies Record<NameMatch, string>,
+    ruleAction: (rule: string, action: string) => `규칙 ${rule} ${action}`,
+    conditionKind: (rule: string, condition: string) =>
+      `규칙 ${rule} 조건 ${condition} 종류`,
+    conditionRemove: (rule: string, condition: string) =>
+      `규칙 ${rule} 조건 ${condition} 삭제`,
+    nameMatchLabel: "이름 일치 방식",
     regexHint:
       "확장자를 뺀 이름에 맞춥니다. 일부에만 맞아도 되고 대소문자는 가리지 않습니다. 이름 전체에 맞추려면 ^ 와 $ 를 쓰세요. 괄호나 마침표 같은 기호를 글자 그대로 찾으려면 앞에 \\ 를 붙입니다. 예: ^IMG_\\d{4}$",
     extensionsHint: "쉼표로 구분 (pdf, docx)",
@@ -426,99 +436,75 @@ export const ko = {
     skipRecent: "최근 수정 파일 건너뛰기 (분, 0이면 끔)",
   },
   enabled: "켬",
-} as const;
-
-const rejection: Record<Rejection, string> = {
-  notAbsolute: "절대 경로가 아닙니다.",
-  notFound: "경로를 찾을 수 없습니다.",
-  notADirectory: "폴더가 아닙니다.",
-  noPermission: "이 폴더를 읽을 권한이 없습니다.",
-  systemDirectory: "시스템 디렉터리는 등록할 수 없습니다.",
-  homeDirectory:
-    "홈 디렉터리 자체는 등록할 수 없습니다. 그 안의 폴더를 선택하세요.",
-  alreadyRegistered: "이미 등록된 디렉터리입니다.",
+  format: {
+    /** 숫자에 자릿수 구분 기호를 넣을 때 쓰는 로캘. */
+    locale: "ko-KR",
+    seconds: (seconds: string) => `${seconds}초`,
+    minutes: (minutes: string) => `${minutes}분`,
+  },
+  /** 새 프리셋에 미리 채우는 폴더 이름. (FR-0008-08) */
+  defaults: {
+    duplicatesFolder: "_중복 파일",
+    unmatchedFolder: "기타",
+  },
+  errors: {
+    rejection: {
+      notAbsolute: "절대 경로가 아닙니다.",
+      notFound: "경로를 찾을 수 없습니다.",
+      notADirectory: "폴더가 아닙니다.",
+      noPermission: "이 폴더를 읽을 권한이 없습니다.",
+      systemDirectory: "시스템 디렉터리는 등록할 수 없습니다.",
+      homeDirectory:
+        "홈 디렉터리 자체는 등록할 수 없습니다. 그 안의 폴더를 선택하세요.",
+      alreadyRegistered: "이미 등록된 디렉터리입니다.",
+    } satisfies Record<Rejection, string>,
+    invalidReason: {
+      empty: "비어 있습니다.",
+      absolute:
+        "절대 경로는 쓸 수 없습니다. 대상 디렉터리 안의 폴더만 지정하세요.",
+      escapesDirectory:
+        "대상 디렉터리를 벗어나는 경로(. 또는 ..)는 쓸 수 없습니다.",
+      forbiddenCharacter: "폴더 이름에 쓸 수 없는 문자가 있습니다.",
+      reservedName: "Windows에서 예약된 이름(CON, NUL 등)은 쓸 수 없습니다.",
+      unknownVariable: "알 수 없는 변수입니다.",
+      unknownCategory: "없는 범주를 가리킵니다.",
+      duplicateName: "같은 이름이 이미 있습니다.",
+      noConditions: "조건이 하나 이상 필요합니다.",
+      invalidRange: "최소값이 최대값보다 큽니다.",
+      matchesEmpty:
+        "빈 글자와도 맞는 정규식은 쓸 수 없습니다. 예: x* 대신 x+ 를 쓰세요.",
+      invalidPattern:
+        "정규식으로 읽을 수 없습니다. 문법이 틀렸거나, 200자를 넘거나, 반복 횟수가 너무 크거나, 역참조(\\1)·전후방 탐색((?=…))처럼 지원하지 않는 문법이 들어 있을 수 있습니다.",
+    } satisfies Record<InvalidReason, string>,
+    directoryNotFound: "디렉터리를 찾을 수 없습니다.",
+    directoryUnavailable: (detail: string) =>
+      `디렉터리를 읽을 수 없습니다. (${detail})`,
+    outsideDirectory: "등록한 디렉터리 밖의 경로는 볼 수 없습니다.",
+    planNotFound: "정리 계획을 찾을 수 없습니다. 다시 살펴봐 주세요.",
+    runNotFound: "실행 이력을 찾을 수 없습니다.",
+    invalidEdit:
+      "적용할 수 없는 변경입니다. 그룹마다 파일을 하나 이상 남겨야 하고, 대상 폴더는 디렉터리 안의 상대 경로여야 합니다.",
+    busy: "다른 정리 작업이 진행 중입니다.",
+    cancelled: "취소했습니다.",
+    presetNotFound: "프리셋을 찾을 수 없습니다.",
+    invalidAlias: "표시 이름을 입력하세요.",
+    invalidSettings: "설정 값이 허용 범위를 벗어났습니다.",
+    invalidPresetFile: "프리셋 파일이 아니거나 손상되었습니다.",
+    unsupportedFormat:
+      "이 버전의 앱이 읽을 수 없는 형식입니다. 앱을 업데이트하세요.",
+    storage: (detail: string) =>
+      `앱 데이터를 읽거나 쓸 수 없습니다. (${detail})`,
+    unknown: (text: string) => `알 수 없는 오류: ${text}`,
+    /** 오류가 난 자리를 가리키는 말. `position`은 몇 번째인지(없으면 빈 글자). */
+    field: {
+      position: (number: string) => ` ${number}번`,
+      customPattern: (position: string) =>
+        `사용자 정의 패턴${position}(빈 줄은 세지 않음)`,
+      rule: (position: string) => `규칙${position}`,
+      conditions: "조건",
+    },
+  },
 };
 
-const invalidReason: Record<InvalidReason, string> = {
-  empty: "비어 있습니다.",
-  absolute: "절대 경로는 쓸 수 없습니다. 대상 디렉터리 안의 폴더만 지정하세요.",
-  escapesDirectory:
-    "대상 디렉터리를 벗어나는 경로(. 또는 ..)는 쓸 수 없습니다.",
-  forbiddenCharacter: "폴더 이름에 쓸 수 없는 문자가 있습니다.",
-  reservedName: "Windows에서 예약된 이름(CON, NUL 등)은 쓸 수 없습니다.",
-  unknownVariable: "알 수 없는 변수입니다.",
-  unknownCategory: "없는 범주를 가리킵니다.",
-  duplicateName: "같은 이름이 이미 있습니다.",
-  noConditions: "조건이 하나 이상 필요합니다.",
-  invalidRange: "최소값이 최대값보다 큽니다.",
-  matchesEmpty:
-    "빈 글자와도 맞는 정규식은 쓸 수 없습니다. 예: x* 대신 x+ 를 쓰세요.",
-  invalidPattern:
-    "정규식으로 읽을 수 없습니다. 문법이 틀렸거나, 200자를 넘거나, 반복 횟수가 너무 크거나, 역참조(\\1)·전후방 탐색((?=…))처럼 지원하지 않는 문법이 들어 있을 수 있습니다.",
-};
-
-/** `classify.rules[2].target` 같은 필드 경로를 사람이 읽을 위치로 바꾼다. */
-export function describeField(field: string): string {
-  const index = /\[(\d+)\]/.exec(field)?.[1];
-  const position = index === undefined ? "" : ` ${Number(index) + 1}번`;
-  if (field === "name") return ko.presets.name;
-  if (field.startsWith("dedupe"))
-    return `${ko.dedupe.title} › ${ko.dedupe.archiveFolder}`;
-  if (field.startsWith("versions.markers.custom"))
-    return `${ko.versions.title} › 사용자 정의 패턴${position}(빈 줄은 세지 않음)`;
-  if (field.startsWith("versions"))
-    return `${ko.versions.title} › ${ko.versions.archiveFolder}`;
-  if (field.startsWith("classify.categories"))
-    return `${ko.classify.title} › ${ko.classify.categories}${position}`;
-  if (field.startsWith("classify.unmatched"))
-    return `${ko.classify.title} › ${ko.classify.unmatchedFolder}`;
-  if (field.endsWith(".target"))
-    return `${ko.classify.title} › 규칙${position} › ${ko.classify.target}`;
-  if (field.startsWith("classify.rules"))
-    return `${ko.classify.title} › 규칙${position} › 조건`;
-  return field;
-}
-
-export function describeError(error: unknown): string {
-  const e = error as ApiError;
-  switch (e?.code) {
-    case "rejected":
-      return rejection[e.reason];
-    case "overlaps":
-      return ko.directories.overlapTitle;
-    case "directoryNotFound":
-      return "디렉터리를 찾을 수 없습니다.";
-    case "directoryUnavailable":
-      return `디렉터리를 읽을 수 없습니다. (${e.detail})`;
-    case "outsideDirectory":
-      return "등록한 디렉터리 밖의 경로는 볼 수 없습니다.";
-    case "planNotFound":
-      return "정리 계획을 찾을 수 없습니다. 다시 살펴봐 주세요.";
-    case "runNotFound":
-      return "실행 이력을 찾을 수 없습니다.";
-    case "invalidEdit":
-      return "적용할 수 없는 변경입니다. 그룹마다 파일을 하나 이상 남겨야 하고, 대상 폴더는 디렉터리 안의 상대 경로여야 합니다.";
-    case "busy":
-      return "다른 정리 작업이 진행 중입니다.";
-    case "cancelled":
-      return "취소했습니다.";
-    case "presetNotFound":
-      return "프리셋을 찾을 수 없습니다.";
-    case "builtInReadOnly":
-      return ko.presets.builtInHint;
-    case "invalidAlias":
-      return "표시 이름을 입력하세요.";
-    case "invalidPreset":
-      return `${describeField(e.field)}: ${invalidReason[e.reason]}`;
-    case "invalidSettings":
-      return "설정 값이 허용 범위를 벗어났습니다.";
-    case "invalidPresetFile":
-      return "프리셋 파일이 아니거나 손상되었습니다.";
-    case "unsupportedFormat":
-      return "이 버전의 앱이 읽을 수 없는 형식입니다. 앱을 업데이트하세요.";
-    case "storage":
-      return `앱 데이터를 읽거나 쓸 수 없습니다. (${e.detail})`;
-    default:
-      return `알 수 없는 오류: ${String(error)}`;
-  }
-}
+/** 문자열 목록의 모양. 다른 언어의 목록은 이 모양을 따라야 한다. (NFR-0008-01) */
+export type Strings = typeof ko;

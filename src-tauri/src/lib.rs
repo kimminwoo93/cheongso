@@ -20,7 +20,7 @@ use cheongso_core::model::{
 };
 use cheongso_core::plan::{self, Plan, PlanEdit, Target};
 use cheongso_core::settings::{Retention, Settings};
-use cheongso_core::{CoreError, HashCache, Library, preset};
+use cheongso_core::{CoreError, HashCache, Language, Library, preset};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -44,6 +44,16 @@ impl AppState {
             .map(|settings| settings.history_retention)
             .unwrap_or(Retention::KEEP_ALL);
         Ok(History::new(data_dir.join("history")).with_retention(retention))
+    }
+
+    /// 저장된 언어. 설정을 읽지 못하면 영어다. (NFR-0008-03)
+    fn language(&self) -> Language {
+        self.data_dir
+            .as_ref()
+            .ok()
+            .and_then(|data_dir| Settings::load(data_dir).ok())
+            .map(|settings| settings.language)
+            .unwrap_or_default()
     }
 
     fn plans(&self) -> std::sync::MutexGuard<'_, HashMap<String, Plan>> {
@@ -402,10 +412,17 @@ async fn plan_preset(
     blocking(move || {
         let state = app.state::<AppState>();
         let (_guard, job) = state.jobs.start(on_progress)?;
+        // 계획을 만든 뒤에 언어를 바꿨어도 계획의 언어로 프리셋을 찾는다. (FR-0008-14)
+        let language = state
+            .plans()
+            .get(&plan_id)
+            .ok_or(CoreError::PlanNotFound)?
+            .language;
         let target = with_library(&state, |library| {
             Ok(Target {
                 directory: library.directory(&directory_id)?.clone(),
-                preset: Some(library.preset(&preset_id)?),
+                preset: Some(library.preset_in(&preset_id, language)?),
+                language,
             })
         })?;
         let cache = HashCache::load(state.data_dir.clone()?.join("hash-cache.json"));
@@ -444,10 +461,11 @@ async fn plan_execute(
             .ok_or(CoreError::PlanNotFound)?;
         let _awake = KeepAwake::start();
         let outcome = execute::run(&plan, &history, &SystemTrash, &job);
+        let texts = Texts::of(state.language());
         let (title, body) = match &outcome {
-            Ok(report) => finish_notice(report),
+            Ok(report) => finish_notice(report, texts),
             // 도중에 멈춘 실행도 알린다. 기다리던 사용자가 돌아와서 확인해야 한다.
-            Err(_) => ("정리를 마치지 못했습니다", "앱에서 확인하세요.".to_string()),
+            Err(_) => (texts.failed_title, texts.failed_body.to_string()),
         };
         notify_unwatched(&app, title, body);
         outcome
@@ -473,13 +491,72 @@ fn should_notify(focused: Option<bool>, minimized: Option<bool>, quitting: bool)
     !quitting && !watching
 }
 
-/// 알림의 제목과 본문. 결과 화면의 제목·요약 줄과 같은 문구다.
-/// (`src/i18n/ko.ts`의 `finished`, `stopped`, `resultSummary`, `reclaimed`)
-fn finish_notice(report: &RunReport) -> (&'static str, String) {
+/// 화면 밖으로 나가는 글자: OS 알림과 종료 확인 창. 고른 언어를 따른다. (FR-0008-05)
+/// 알림은 결과 화면의 제목·요약 줄과 같은 문구다.
+/// (`src/i18n`의 `finished`, `stopped`, `resultSummary`, `reclaimed`)
+#[derive(Clone, Copy)]
+struct Texts {
+    app_name: &'static str,
+    finished: &'static str,
+    stopped: &'static str,
+    failed_title: &'static str,
+    failed_body: &'static str,
+    summary: fn(&str, &str, &str) -> String,
+    reclaimed: fn(&str) -> String,
+    unprocessed: fn(u64, &str) -> String,
+    quit_message: &'static str,
+    quit_confirm: &'static str,
+    quit_cancel: &'static str,
+}
+
+impl Texts {
+    fn of(language: Language) -> Self {
+        match language {
+            Language::En => Self {
+                app_name: "Cheongso",
+                finished: "Cleanup finished",
+                stopped: "Cleanup stopped",
+                failed_title: "The cleanup could not finish",
+                failed_body: "Open the app to check.",
+                summary: |done, skipped, failed| {
+                    format!("{done} done · {skipped} skipped · {failed} failed")
+                },
+                reclaimed: |size| format!(" · {size} freed"),
+                unprocessed: |count, text| {
+                    if count == 1 {
+                        " · 1 directory not processed".to_string()
+                    } else {
+                        format!(" · {text} directories not processed")
+                    }
+                },
+                quit_message: "A cleanup is in progress. If you quit now, it finishes the file it is working on and then stops. Changes already made stay in the history.",
+                quit_confirm: "Stop and quit",
+                quit_cancel: "Keep going",
+            },
+            Language::Ko => Self {
+                app_name: "청소",
+                finished: "정리 완료",
+                stopped: "정리 중단됨",
+                failed_title: "정리를 마치지 못했습니다",
+                failed_body: "앱에서 확인하세요.",
+                summary: |done, skipped, failed| {
+                    format!("{done}건 정리 · {skipped}건 건너뜀 · {failed}건 실패")
+                },
+                reclaimed: |size| format!(" · {size} 확보"),
+                unprocessed: |_, text| format!(" · 디렉터리 {text}개는 처리하지 못함"),
+                quit_message: "정리가 진행 중입니다. 지금 끝내면 처리 중인 파일까지만 마치고 멈춥니다. 이미 한 변경은 이력에 남습니다.",
+                quit_confirm: "멈추고 끝내기",
+                quit_cancel: "계속 진행",
+            },
+        }
+    }
+}
+
+fn finish_notice(report: &RunReport, texts: Texts) -> (&'static str, String) {
     let title = if report.run.cancelled {
-        "정리 중단됨"
+        texts.stopped
     } else {
-        "정리 완료"
+        texts.finished
     };
     let (mut done, mut skipped, mut failed, mut reclaimed) = (0, 0, 0, 0);
     for directory in &report.run.directories {
@@ -488,20 +565,13 @@ fn finish_notice(report: &RunReport) -> (&'static str, String) {
         failed += directory.summary.failed;
         reclaimed += directory.summary.reclaimed_bytes;
     }
-    let mut body = format!(
-        "{}건 정리 · {}건 건너뜀 · {}건 실패",
-        count(done),
-        count(skipped),
-        count(failed)
-    );
+    let mut body = (texts.summary)(&count(done), &count(skipped), &count(failed));
     if reclaimed > 0 {
-        body.push_str(&format!(" · {} 확보", bytes(reclaimed)));
+        body.push_str(&(texts.reclaimed)(&bytes(reclaimed)));
     }
     if !report.skipped.is_empty() {
-        body.push_str(&format!(
-            " · 디렉터리 {}개는 처리하지 못함",
-            count(report.skipped.len() as u64)
-        ));
+        let skipped = report.skipped.len() as u64;
+        body.push_str(&(texts.unprocessed)(skipped, &count(skipped)));
     }
     (title, body)
 }
@@ -619,13 +689,14 @@ fn confirm_quit(app: &AppHandle) {
         return;
     }
     let handle = app.clone();
+    let texts = Texts::of(app.state::<AppState>().language());
     app.dialog()
-        .message("정리가 진행 중입니다. 지금 끝내면 처리 중인 파일까지만 마치고 멈춥니다. 이미 한 변경은 이력에 남습니다.")
-        .title("청소")
+        .message(texts.quit_message)
+        .title(texts.app_name)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
-            "멈추고 끝내기".into(),
-            "계속 진행".into(),
+            texts.quit_confirm.into(),
+            texts.quit_cancel.into(),
         ))
         .show(move |confirmed| {
             if !confirmed {
@@ -700,10 +771,32 @@ fn settings_get(state: State<'_, AppState>) -> CommandResult<Settings> {
 }
 
 /// 설정을 저장한다. 이력 보존 기간을 줄여도 바로 지우지 않고 다음 실행 때 정리한다.
+/// 언어는 바로 적용한다. 이미 만든 계획은 만들 때의 언어를 그대로 쓴다. (FR-0008-03/14)
 #[tauri::command]
-fn settings_save(state: State<'_, AppState>, settings: Settings) -> CommandResult<Settings> {
+fn settings_save(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: Settings,
+) -> CommandResult<Settings> {
     settings.save(&state.data_dir.clone()?)?;
+    apply_language(&app, settings.language);
     Ok(settings)
+}
+
+/// 코어가 만드는 이름과 창 제목을 고른 언어에 맞춘다. (FR-0008-07/12)
+fn apply_language(app: &AppHandle, language: Language) {
+    let state = app.state::<AppState>();
+    if let Ok(library) = state
+        .library
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        library.set_language(language);
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_title(Texts::of(language).app_name);
+    }
 }
 
 /// 실행 이력을 모두 지운다. 지운 건수를 돌려준다. 정리 작업 중에는 지우지 않는다.
@@ -742,13 +835,15 @@ fn data_reveal(app: AppHandle, state: State<'_, AppState>) -> CommandResult<()> 
         })
 }
 
+/// 새 프리셋에 미리 채울 값. 폴더와 범주 이름, 변수 표기는 지금 언어를 따른다. (FR-0008-08/09)
 #[tauri::command]
-fn preset_defaults() -> PresetDefaults {
+fn preset_defaults(state: State<'_, AppState>) -> PresetDefaults {
+    let language = state.language();
     PresetDefaults {
         dedupe: preset::default_dedupe(),
-        versions: preset::default_versions(),
-        classify: preset::default_classify(),
-        variables: preset::VARIABLES,
+        versions: preset::default_versions(language),
+        classify: preset::default_classify(language),
+        variables: language.variables(),
     }
 }
 
@@ -827,6 +922,8 @@ pub fn run() {
                 plans: Mutex::default(),
                 jobs: Jobs::default(),
             });
+            let language = app.state::<AppState>().language();
+            apply_language(app.handle(), language);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -953,7 +1050,7 @@ mod tests {
         );
 
         assert_eq!(
-            finish_notice(&report),
+            finish_notice(&report, Texts::of(Language::Ko)),
             (
                 "정리 완료",
                 "1,234건 정리 · 2건 건너뜀 · 1건 실패 · 1.5MB 확보 · 디렉터리 1개는 처리하지 못함"
@@ -963,11 +1060,40 @@ mod tests {
     }
 
     #[test]
+    fn the_notice_follows_the_language() {
+        let many = report(
+            false,
+            &[
+                summary(1200, 2, 0, 1024 * 1024),
+                summary(34, 0, 1, 512 * 1024),
+            ],
+            2,
+        );
+        assert_eq!(
+            finish_notice(&many, Texts::of(Language::En)),
+            (
+                "Cleanup finished",
+                "1,234 done · 2 skipped · 1 failed · 1.5MB freed · 2 directories not processed"
+                    .to_string()
+            )
+        );
+
+        let one = report(true, &[summary(3, 0, 0, 0)], 1);
+        assert_eq!(
+            finish_notice(&one, Texts::of(Language::En)),
+            (
+                "Cleanup stopped",
+                "3 done · 0 skipped · 0 failed · 1 directory not processed".to_string()
+            )
+        );
+    }
+
+    #[test]
     fn the_notice_leaves_out_what_did_not_happen() {
         let report = report(true, &[summary(3, 0, 0, 0)], 0);
 
         assert_eq!(
-            finish_notice(&report),
+            finish_notice(&report, Texts::of(Language::Ko)),
             (
                 "정리 중단됨",
                 "3건 정리 · 0건 건너뜀 · 0건 실패".to_string()

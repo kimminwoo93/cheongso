@@ -13,7 +13,7 @@ import type {
   VersionSettings,
 } from "../api";
 import { splitList } from "../format";
-import { ko } from "../i18n/ko";
+import { strings } from "../i18n";
 import { plainText } from "../plainText";
 
 type Props = {
@@ -29,7 +29,7 @@ export function PresetForm({ preset, defaults, onChange }: Props) {
   return (
     <fieldset className="preset-form" disabled={preset.builtIn}>
       <label className="field">
-        <span>{ko.presets.name}</span>
+        <span>{strings.presets.name}</span>
         <input
           {...plainText}
           value={preset.name}
@@ -37,17 +37,17 @@ export function PresetForm({ preset, defaults, onChange }: Props) {
         />
       </label>
       <label className="field">
-        <span>{ko.presets.description}</span>
+        <span>{strings.presets.description}</span>
         <input
           {...plainText}
           value={preset.description}
           onChange={(event) => set({ description: event.target.value })}
         />
       </label>
-      <p className="muted">{ko.presets.taskOrder}</p>
+      <p className="muted">{strings.presets.taskOrder}</p>
 
       <TaskSection
-        title={ko.dedupe.title}
+        title={strings.dedupe.title}
         enabled={preset.dedupe !== null}
         onToggle={(on) => set({ dedupe: on ? defaults.dedupe : null })}
       >
@@ -60,7 +60,7 @@ export function PresetForm({ preset, defaults, onChange }: Props) {
       </TaskSection>
 
       <TaskSection
-        title={ko.versions.title}
+        title={strings.versions.title}
         enabled={preset.versions !== null}
         onToggle={(on) => set({ versions: on ? defaults.versions : null })}
       >
@@ -73,7 +73,7 @@ export function PresetForm({ preset, defaults, onChange }: Props) {
       </TaskSection>
 
       <TaskSection
-        title={ko.classify.title}
+        title={strings.classify.title}
         enabled={preset.classify !== null}
         onToggle={(on) => set({ classify: on ? defaults.classify : null })}
       >
@@ -135,7 +135,7 @@ function DedupeFields(props: {
   onChange: (value: DedupeSettings) => void;
 }) {
   const { value, onChange } = props;
-  const t = ko.dedupe;
+  const t = strings.dedupe;
   return (
     <>
       <label className="field">
@@ -170,7 +170,10 @@ function DedupeFields(props: {
               ...value,
               removal:
                 event.target.value === "archive"
-                  ? { kind: "archive", folder: "_중복 파일" }
+                  ? {
+                      kind: "archive",
+                      folder: strings.defaults.duplicatesFolder,
+                    }
                   : { kind: "trash" },
             })
           }
@@ -203,7 +206,7 @@ function VersionFields(props: {
   onChange: (value: VersionSettings) => void;
 }) {
   const { value, onChange } = props;
-  const t = ko.versions;
+  const t = strings.versions;
   const customId = useId();
   const marker = (
     key: "copyNumber" | "versionSuffix" | "copyLabel" | "dateSuffix",
@@ -279,8 +282,8 @@ function VersionFields(props: {
             })
           }
         >
-          <option value="archive">{ko.dedupe.toArchive}</option>
-          <option value="trash">{ko.dedupe.toTrash}</option>
+          <option value="archive">{strings.dedupe.toArchive}</option>
+          <option value="trash">{strings.dedupe.toTrash}</option>
         </select>
       </label>
       {value.removal === "archive" && (
@@ -338,7 +341,7 @@ function ClassifyFields(props: {
   onChange: (value: ClassifySettings) => void;
 }) {
   const { value, onChange } = props;
-  const t = ko.classify;
+  const t = strings.classify;
   const setRules = (rules: ClassifyRule[]) => onChange({ ...value, rules });
   const setCategories = (categories: Category[]) =>
     onChange({ ...value, categories });
@@ -371,7 +374,7 @@ function ClassifyFields(props: {
                 type="button"
                 disabled={index === 0}
                 onClick={() => moveRule(index, -1)}
-                aria-label={`규칙 ${index + 1} ${t.moveUp}`}
+                aria-label={t.ruleAction(String(index + 1), t.moveUp)}
               >
                 ↑
               </button>
@@ -379,7 +382,7 @@ function ClassifyFields(props: {
                 type="button"
                 disabled={index === value.rules.length - 1}
                 onClick={() => moveRule(index, 1)}
-                aria-label={`규칙 ${index + 1} ${t.moveDown}`}
+                aria-label={t.ruleAction(String(index + 1), t.moveDown)}
               >
                 ↓
               </button>
@@ -389,7 +392,7 @@ function ClassifyFields(props: {
                 onClick={() =>
                   setRules(value.rules.filter((_, i) => i !== index))
                 }
-                aria-label={`규칙 ${index + 1} ${t.removeRule}`}
+                aria-label={t.ruleAction(String(index + 1), t.removeRule)}
               >
                 ✕
               </button>
@@ -472,7 +475,7 @@ function ClassifyFields(props: {
               ...value,
               unmatched:
                 event.target.value === "move"
-                  ? { kind: "move", folder: "기타" }
+                  ? { kind: "move", folder: strings.defaults.unmatchedFolder }
                   : { kind: "leave" },
             })
           }
@@ -587,7 +590,7 @@ function RuleEditor(props: {
   onChange: (rule: ClassifyRule) => void;
 }) {
   const { rule, onChange } = props;
-  const t = ko.classify;
+  const t = strings.classify;
   const setCondition = (index: number, condition: Condition) =>
     onChange({
       ...rule,
@@ -599,7 +602,10 @@ function RuleEditor(props: {
       {rule.conditions.map((condition, index) => (
         <div key={index} className="condition">
           <select
-            aria-label={`규칙 ${props.position} 조건 ${index + 1} 종류`}
+            aria-label={t.conditionKind(
+              String(props.position),
+              String(index + 1),
+            )}
             value={condition.kind}
             onChange={(event) =>
               setCondition(
@@ -625,7 +631,10 @@ function RuleEditor(props: {
           <button
             type="button"
             className="danger-text"
-            aria-label={`규칙 ${props.position} 조건 ${index + 1} 삭제`}
+            aria-label={t.conditionRemove(
+              String(props.position),
+              String(index + 1),
+            )}
             disabled={rule.conditions.length === 1}
             onClick={() =>
               onChange({
@@ -657,7 +666,7 @@ function RuleEditor(props: {
         <span>→ {t.target}</span>
         <input
           {...plainText}
-          aria-label={`규칙 ${props.position} ${t.target}`}
+          aria-label={t.ruleAction(String(props.position), t.target)}
           value={rule.target}
           onChange={(event) =>
             onChange({ ...rule, target: event.target.value })
@@ -688,7 +697,7 @@ function ConditionFields(props: {
   onChange: (condition: Condition) => void;
 }) {
   const { condition, onChange } = props;
-  const t = ko.classify;
+  const t = strings.classify;
   const hintId = useId();
   const toKb = (bytes: number | null) =>
     bytes === null ? "" : String(Math.round(bytes / KB));
@@ -737,7 +746,7 @@ function ConditionFields(props: {
             }
           />
           <select
-            aria-label="이름 일치 방식"
+            aria-label={t.nameMatchLabel}
             value={condition.match}
             onChange={(event) =>
               onChange(

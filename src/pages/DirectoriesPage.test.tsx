@@ -37,6 +37,7 @@ beforeEach(() => {
   mock.getSettings.mockResolvedValue({
     historyRetention: { days: 30, minRuns: 100 },
     quickRun: false,
+    language: "ko",
   });
   mock.suggestDirectories.mockResolvedValue([]);
   mock.listPresets.mockResolvedValue([builtInPreset]);
@@ -430,6 +431,7 @@ test("빠른 실행은 설정에서 켰을 때만 보이고 확인을 받은 뒤
   mock.getSettings.mockResolvedValue({
     historyRetention: { days: 30, minRuns: 100 },
     quickRun: true,
+    language: "ko",
   });
   render(
     <DirectoriesPage onOpen={onOpen} onClean={onClean} onShowRun={onShowRun} />,

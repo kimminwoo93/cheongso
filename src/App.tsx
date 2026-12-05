@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import * as api from "./api";
 import type { DirectoryView } from "./api";
 import { ConfirmDialog } from "./components/ConfirmDialog";
-import { ko } from "./i18n/ko";
+import { getLanguage, setLanguage, strings, subscribeLanguage } from "./i18n";
 import { CleanupFlow } from "./pages/CleanupFlow";
 import { DirectoriesPage } from "./pages/DirectoriesPage";
 import { DirectoryBrowserPage } from "./pages/DirectoryBrowserPage";
@@ -28,9 +34,22 @@ function App() {
   const [version, setVersion] = useState<string | null>(null);
   /** 프리셋 미리보기를 보는 중이면 다른 화면으로 이동하지 않는다. */
   const [previewing, setPreviewing] = useState(false);
+  // 언어가 바뀌면 화면 전체를 다시 그린다. 화면의 상태는 그대로 둔다. (FR-0008-03)
+  useSyncExternalStore(subscribeLanguage, getLanguage);
+  /** 저장된 언어를 알기 전에는 그리지 않는다. 영어로 잠깐 보였다가 바뀌지 않게 한다. */
+  const [ready, setReady] = useState(false);
   const dirty = useRef(false);
   const onDirtyChange = useCallback((value: boolean) => {
     dirty.current = value;
+  }, []);
+
+  useEffect(() => {
+    api
+      .getSettings()
+      .then((settings) => setLanguage(settings.language))
+      // 설정을 읽지 못하면 기본 언어(영어)로 켠다. (NFR-0008-03)
+      .catch(() => undefined)
+      .finally(() => setReady(true));
   }, []);
 
   useEffect(() => {
@@ -56,10 +75,12 @@ function App() {
     setPage("history");
   }
 
+  if (!ready) return null;
+
   return (
     <div className="app">
-      <nav className="sidebar" aria-label={ko.appName}>
-        <div className="brand">{ko.appName}</div>
+      <nav className="sidebar" aria-label={strings.appName}>
+        <div className="brand">{strings.appName}</div>
         {PAGES.map((item) => (
           <button
             key={item}
@@ -70,7 +91,7 @@ function App() {
             disabled={cleaning !== null || previewing}
             onClick={() => navigate(item)}
           >
-            {ko.nav[item]}
+            {strings.nav[item]}
           </button>
         ))}
         {version !== null && <div className="version">v{version}</div>}
@@ -114,8 +135,8 @@ function App() {
       </main>
       {leavingTo !== null && (
         <ConfirmDialog
-          title={ko.presets.discardTitle}
-          confirmLabel={ko.presets.discard}
+          title={strings.presets.discardTitle}
+          confirmLabel={strings.presets.discard}
           danger
           onCancel={() => setLeavingTo(null)}
           onConfirm={() => {

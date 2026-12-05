@@ -296,7 +296,7 @@ pub(crate) mod tests {
     use tempfile::TempDir;
 
     pub(crate) fn settings() -> VersionSettings {
-        preset::default_versions()
+        preset::default_versions(crate::Language::Ko)
     }
 
     /// 로컬 시각 `2026-month-day 12:00`의 밀리초.

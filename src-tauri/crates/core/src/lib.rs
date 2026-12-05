@@ -11,6 +11,7 @@ pub mod guard;
 pub mod hash_cache;
 pub mod history;
 pub mod job;
+pub mod lang;
 pub mod library;
 pub mod model;
 pub mod name;
@@ -23,6 +24,7 @@ pub mod tasks;
 
 pub use error::CoreError;
 pub use hash_cache::HashCache;
+pub use lang::Language;
 pub use library::Library;
 
 /// 코어 크레이트의 버전.

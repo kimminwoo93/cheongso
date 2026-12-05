@@ -177,7 +177,12 @@ mod tests {
     #[test]
     fn lists_files_and_folders_with_their_details() {
         let temp = tree();
-        let listing = list(&temp.path().join("root"), &[], &default_categories()).unwrap();
+        let listing = list(
+            &temp.path().join("root"),
+            &[],
+            &default_categories(crate::Language::Ko),
+        )
+        .unwrap();
 
         assert_eq!(listing.location, Vec::<String>::new());
         assert_eq!(listing.entries.len(), 5);
@@ -204,7 +209,12 @@ mod tests {
     #[test]
     fn marks_entries_that_cleanup_ignores() {
         let temp = tree();
-        let listing = list(&temp.path().join("root"), &[], &default_categories()).unwrap();
+        let listing = list(
+            &temp.path().join("root"),
+            &[],
+            &default_categories(crate::Language::Ko),
+        )
+        .unwrap();
         assert_eq!(
             entry(&listing, ".DS_Store").excluded,
             Some(Exclusion::Hidden)
@@ -221,7 +231,7 @@ mod tests {
         let listing = list(
             &temp.path().join("root"),
             &location(&["문서", "계약"]),
-            &default_categories(),
+            &default_categories(crate::Language::Ko),
         )
         .unwrap();
         assert_eq!(listing.location, location(&["문서", "계약"]));
@@ -298,8 +308,13 @@ mod tests {
             names
         };
         let before = snapshot(&root);
-        list(&root, &[], &default_categories()).unwrap();
-        list(&root, &location(&["문서"]), &default_categories()).unwrap();
+        list(&root, &[], &default_categories(crate::Language::Ko)).unwrap();
+        list(
+            &root,
+            &location(&["문서"]),
+            &default_categories(crate::Language::Ko),
+        )
+        .unwrap();
         assert_eq!(snapshot(&root), before);
     }
 

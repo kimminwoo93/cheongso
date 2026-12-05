@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::error::CoreError;
 use crate::guard::{self, Policy, Rejection, Relation};
+use crate::lang::Language;
 use crate::model::{Category, Directory, DirectoryEdit, DirectoryStats, DirectoryView, Preset};
 use crate::plan::Target;
 use crate::preset;
@@ -20,6 +21,8 @@ pub struct Library {
     directories: Vec<Directory>,
     /// 사용자 프리셋. 기본 제공 프리셋은 저장하지 않는다.
     presets: Vec<Preset>,
+    /// 기본 제공 프리셋과 계획의 폴더 이름에 쓸 언어. 설정을 읽은 쪽이 알려 준다. (PRD-0008)
+    language: Language,
 }
 
 impl Library {
@@ -40,7 +43,17 @@ impl Library {
             policy,
             directories,
             presets,
+            language: Language::default(),
         })
+    }
+
+    /// 언어를 바꾼다. 이미 만든 계획에는 영향이 없다.
+    pub fn set_language(&mut self, language: Language) {
+        self.language = language;
+    }
+
+    pub fn language(&self) -> Language {
+        self.language
     }
 
     // ── 디렉터리 ────────────────────────────────────────────────
@@ -154,7 +167,11 @@ impl Library {
                     .preset_id
                     .as_deref()
                     .and_then(|preset_id| self.preset(preset_id).ok());
-                Ok(Target { directory, preset })
+                Ok(Target {
+                    directory,
+                    preset,
+                    language: self.language,
+                })
             })
             .collect()
     }
@@ -172,6 +189,7 @@ impl Library {
         Ok(Target {
             directory,
             preset: Some(preset),
+            language: self.language,
         })
     }
 
@@ -185,7 +203,7 @@ impl Library {
             .and_then(|preset_id| self.preset(preset_id).ok())
             .and_then(|preset| preset.classify)
             .map(|classify| classify.categories)
-            .unwrap_or_else(preset::default_categories);
+            .unwrap_or_else(|| preset::default_categories(self.language));
         Ok((directory.path.clone(), categories))
     }
 
@@ -209,14 +227,21 @@ impl Library {
 
     /// 기본 제공 프리셋 뒤에 사용자 프리셋을 이어 돌려준다.
     pub fn presets(&self) -> Vec<Preset> {
-        let mut all = preset::built_ins();
+        let mut all = preset::built_ins(self.language);
         all.extend(self.presets.iter().cloned());
         all
     }
 
     pub fn preset(&self, id: &str) -> Result<Preset, CoreError> {
-        self.presets()
-            .into_iter()
+        self.preset_in(id, self.language)
+    }
+
+    /// 기본 제공 프리셋을 `language`로 만들어 찾는다. 이미 만든 계획에 프리셋을 바꿔 넣을 때
+    /// 그 계획의 언어를 쓴다. (FR-0008-14)
+    pub fn preset_in(&self, id: &str, language: Language) -> Result<Preset, CoreError> {
+        let mut all = preset::built_ins(language);
+        all.extend(self.presets.iter().cloned());
+        all.into_iter()
             .find(|p| p.id == id)
             .ok_or(CoreError::PresetNotFound)
     }
@@ -789,7 +814,7 @@ mod tests {
             .add_directory(&sandbox.path("home/work"), false)
             .unwrap();
         let saved = library.presets();
-        let mut draft = preset::built_ins().remove(0);
+        let mut draft = preset::built_ins(crate::Language::Ko).remove(0);
         draft.id = String::new();
         draft.name = "  초안  ".into();
 
@@ -812,9 +837,57 @@ mod tests {
         ));
         assert_eq!(
             library
-                .preview_target("없는 디렉터리", preset::built_ins().remove(0))
+                .preview_target(
+                    "없는 디렉터리",
+                    preset::built_ins(crate::Language::Ko).remove(0)
+                )
                 .err(),
             Some(CoreError::DirectoryNotFound)
+        );
+    }
+
+    /// 기본 제공 프리셋과 새 계획의 언어는 알려 준 언어를 따른다. 사용자 프리셋은 그대로다.
+    /// (FR-0008-07/08)
+    #[test]
+    fn the_language_changes_built_in_presets_but_not_saved_ones() {
+        let temp = TempDir::new().unwrap();
+        let mut library = Library::open(temp.path().join("data"), Policy::default()).unwrap();
+        assert_eq!(library.language(), Language::En);
+        assert_eq!(library.presets()[0].name, "Downloads cleanup");
+
+        library.set_language(Language::Ko);
+        let copied = library
+            .duplicate_preset(preset::BUILT_IN_DOWNLOADS, "내 정리")
+            .unwrap();
+        assert_eq!(library.presets()[0].name, "다운로드 정리");
+
+        library.set_language(Language::En);
+        let presets = library.presets();
+        assert_eq!(presets[0].name, "Downloads cleanup");
+        let kept = presets.iter().find(|p| p.id == copied.id).unwrap();
+        assert_eq!(kept, &copied);
+        let categories = &kept.classify.as_ref().unwrap().categories;
+        assert_eq!(categories[0].name, "문서");
+    }
+
+    /// 이미 만든 계획에 넣을 프리셋은 계획의 언어로 찾는다. (FR-0008-14)
+    #[test]
+    fn a_built_in_preset_can_be_read_in_a_given_language() {
+        let temp = TempDir::new().unwrap();
+        let mut library = Library::open(temp.path().join("data"), Policy::default()).unwrap();
+        library.set_language(Language::En);
+
+        let korean = library
+            .preset_in(preset::BUILT_IN_DOWNLOADS, Language::Ko)
+            .unwrap();
+        assert_eq!(korean.name, "다운로드 정리");
+        assert_eq!(
+            library.preset(preset::BUILT_IN_DOWNLOADS).unwrap().name,
+            "Downloads cleanup"
+        );
+        assert_eq!(
+            library.preset_in("없는 프리셋", Language::Ko),
+            Err(CoreError::PresetNotFound)
         );
     }
 }

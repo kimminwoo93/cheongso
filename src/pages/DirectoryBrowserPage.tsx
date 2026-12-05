@@ -3,11 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api";
 import type { DirectoryView, Entry, Listing } from "../api";
-import { formatBytes, formatCount, formatDate } from "../format";
-import { describeError, ko } from "../i18n/ko";
+import { compareNames, formatBytes, formatCount, formatDate } from "../format";
+import { describeError, getLanguage, strings } from "../i18n";
 import { plainText } from "../plainText";
 
-const t = ko.browser;
+const t = strings.browser;
 
 type SortKey = "name" | "size" | "modified";
 type Sort = { key: SortKey; descending: boolean };
@@ -17,11 +17,6 @@ const ROW_HEIGHT = 32;
 /** 화면 밖에 미리 그려 두는 행 수. */
 const OVERSCAN = 10;
 
-const collator = new Intl.Collator("ko", {
-  numeric: true,
-  sensitivity: "base",
-});
-
 function compare(a: Entry, b: Entry, sort: Sort): number {
   // 폴더는 정렬 방향과 무관하게 항상 먼저 나온다. (FR-0007-02)
   if (a.isFolder !== b.isFolder) return a.isFolder ? -1 : 1;
@@ -29,7 +24,7 @@ function compare(a: Entry, b: Entry, sort: Sort): number {
   if (sort.key === "size") order = (a.size ?? 0) - (b.size ?? 0);
   if (sort.key === "modified")
     order = (a.modifiedMs ?? 0) - (b.modifiedMs ?? 0);
-  if (order === 0) order = collator.compare(a.name, b.name);
+  if (order === 0) order = compareNames(a.name, b.name);
   return sort.descending ? -order : order;
 }
 
@@ -115,7 +110,13 @@ export function DirectoryBrowserPage({ directory, onBack }: Props) {
       )
       .sort((a, b) => compare(a, b, sort));
   }, [entries, filter, showExcluded, sort]);
-  const summary = useMemo(() => summarize(entries ?? []), [entries]);
+  // 요약에는 범주 밖 파일을 묶는 이름("기타")이 들어 있어 언어가 바뀌면 다시 만든다.
+  const language = getLanguage();
+  const summary = useMemo(
+    () => summarize(entries ?? []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [entries, language],
+  );
 
   function toggleSort(key: SortKey) {
     setSort((current) =>
@@ -163,7 +164,7 @@ export function DirectoryBrowserPage({ directory, onBack }: Props) {
         </div>
       </header>
 
-      <nav className="breadcrumb" aria-label="현재 위치">
+      <nav className="breadcrumb" aria-label={t.location}>
         {[directory.alias, ...location].map((part, index, parts) => {
           const target = location.slice(0, index);
           return index === parts.length - 1 ? (
@@ -223,7 +224,7 @@ export function DirectoryBrowserPage({ directory, onBack }: Props) {
         </p>
       )}
       {state.status === "loading" && (
-        <p className="muted">{ko.common.loading}</p>
+        <p className="muted">{strings.common.loading}</p>
       )}
       {state.status === "error" && (
         <p className="banner error" role="alert">

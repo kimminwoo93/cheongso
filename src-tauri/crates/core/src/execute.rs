@@ -501,6 +501,7 @@ fn create_dirs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Language;
     use crate::hash_cache::HashCache;
     use crate::model::Directory;
     use crate::plan::{self, PlanEdit, PlanPreset, SkipDirectory, Target};
@@ -562,10 +563,11 @@ mod tests {
         }
 
         fn plan(&self, removal: Removal) -> Plan {
-            let mut preset = preset::built_ins().remove(0);
+            let mut preset = preset::built_ins(crate::Language::Ko).remove(0);
             preset.classify = None;
             preset.dedupe.as_mut().unwrap().removal = removal;
             let target = Target {
+                language: crate::Language::Ko,
                 directory: Directory {
                     id: "d1".into(),
                     path: self.root.clone(),
@@ -1022,6 +1024,7 @@ mod tests {
     fn old_runs_beyond_the_retention_window_are_pruned() {
         let sandbox = Sandbox::new();
         let empty = Plan {
+            language: crate::Language::Ko,
             id: "p".into(),
             created_ms: 0,
             directories: Vec::new(),
@@ -1061,6 +1064,7 @@ mod tests {
     fn the_retention_setting_decides_what_is_pruned() {
         let sandbox = Sandbox::new();
         let empty = Plan {
+            language: crate::Language::Ko,
             id: "p".into(),
             created_ms: 0,
             directories: Vec::new(),
@@ -1109,6 +1113,7 @@ mod tests {
 
     fn empty_plan() -> Plan {
         Plan {
+            language: crate::Language::Ko,
             id: "p".into(),
             created_ms: 0,
             directories: Vec::new(),
@@ -1232,9 +1237,10 @@ mod tests {
         }
 
         fn versions_plan(&self, change: impl FnOnce(&mut VersionSettings)) -> Plan {
-            let mut preset = preset::built_ins().remove(1);
+            let mut preset = preset::built_ins(crate::Language::Ko).remove(1);
             change(preset.versions.as_mut().unwrap());
             let target = Target {
+                language: crate::Language::Ko,
                 directory: Directory {
                     id: "d1".into(),
                     path: self.root.clone(),
@@ -1410,10 +1416,11 @@ mod tests {
         fs::write(sandbox.root.join("보고서 (1).pdf"), "same").unwrap();
         write_at(&sandbox.root, "메모_v1.txt", 11, 1);
         write_at(&sandbox.root, "메모_v2.txt", 11, 2);
-        let mut preset = preset::built_ins().remove(0);
+        let mut preset = preset::built_ins(crate::Language::Ko).remove(0);
         preset.classify = None;
-        preset.versions = preset::built_ins().remove(1).versions;
+        preset.versions = preset::built_ins(crate::Language::Ko).remove(1).versions;
         let target = Target {
+            language: crate::Language::Ko,
             directory: Directory {
                 id: "d1".into(),
                 path: sandbox.root.clone(),
@@ -1454,9 +1461,10 @@ mod tests {
     impl Sandbox {
         /// 기본 "다운로드 정리" 프리셋(중복 제거 + 종류별 분류)을 고쳐 계획을 만든다.
         fn classify_plan(&self, change: impl FnOnce(&mut Preset)) -> Plan {
-            let mut preset = preset::built_ins().remove(0);
+            let mut preset = preset::built_ins(crate::Language::Ko).remove(0);
             change(&mut preset);
             let target = Target {
+                language: crate::Language::Ko,
                 directory: Directory {
                     id: "d1".into(),
                     path: self.root.clone(),
@@ -1665,7 +1673,7 @@ mod tests {
         write_at(&sandbox.root, "보고서_v1.pdf", 11, 1);
         write_at(&sandbox.root, "보고서_v2.pdf", 11, 2);
         let plan = sandbox.classify_plan(|preset| {
-            preset.versions = preset::built_ins().remove(1).versions;
+            preset.versions = preset::built_ins(crate::Language::Ko).remove(1).versions;
         });
 
         let report = sandbox.run(&plan);
@@ -1735,10 +1743,11 @@ mod tests {
         fs::create_dir_all(&work).unwrap();
         write_at(&work, "a_v1.txt", 11, 12);
         write_at(&work, "a_v2.txt", 11, 20);
-        let mut dedupe = preset::built_ins().remove(0);
+        let mut dedupe = preset::built_ins(crate::Language::Ko).remove(0);
         dedupe.classify = None;
-        let versions = preset::built_ins().remove(1);
+        let versions = preset::built_ins(crate::Language::Ko).remove(1);
         let target = |id: &str, path: PathBuf, preset: &Preset| Target {
+            language: crate::Language::Ko,
             directory: Directory {
                 id: id.into(),
                 path,
@@ -1973,12 +1982,13 @@ mod tests {
         }
 
         fn targets(&self, change: impl Fn(&mut Preset)) -> Vec<Target> {
-            let mut preset = preset::built_ins().remove(0);
+            let mut preset = preset::built_ins(crate::Language::Ko).remove(0);
             preset.classify = None;
             change(&mut preset);
             [("d1", &self.one), ("d2", &self.two)]
                 .into_iter()
                 .map(|(id, path)| Target {
+                    language: crate::Language::Ko,
                     directory: Directory {
                         id: id.into(),
                         path: path.clone(),
@@ -2028,7 +2038,7 @@ mod tests {
 
         // 파일 최신화만 하는 프리셋으로 바꾼다.
         let mut target = pair.targets(|_| {}).remove(1);
-        let mut other = preset::built_ins().remove(1);
+        let mut other = preset::built_ins(crate::Language::Ko).remove(1);
         other.dedupe = None;
         other.classify = None;
         target.preset = Some(other.clone());
@@ -2093,7 +2103,7 @@ mod tests {
         let pair = Pair::new();
         let mut plan = pair.plan(|_| {});
         let mut target = pair.targets(|_| {}).remove(1);
-        let mut empty = preset::built_ins().remove(0);
+        let mut empty = preset::built_ins(crate::Language::Ko).remove(0);
         empty.id = "empty".into();
         empty.dedupe = None;
         empty.versions = None;
@@ -2115,7 +2125,7 @@ mod tests {
         let cache = HashCache::in_memory();
         let job = Job::silent();
         let mut plan = pair.plan(|_| {});
-        let mut empty = preset::built_ins().remove(0);
+        let mut empty = preset::built_ins(crate::Language::Ko).remove(0);
         empty.dedupe = None;
         empty.versions = None;
         empty.classify = None;
@@ -2139,7 +2149,7 @@ mod tests {
         let mut target = pair.targets(|_| {}).remove(1);
         let moved = pair.two.with_file_name("moved");
         fs::rename(&pair.two, &moved).unwrap();
-        target.preset = Some(preset::built_ins().remove(1));
+        target.preset = Some(preset::built_ins(crate::Language::Ko).remove(1));
 
         let swapped = plan.swap_preset(&target, &HashCache::in_memory(), &Job::silent());
 
@@ -2165,7 +2175,7 @@ mod tests {
 
         // 첫 번째 디렉터리의 프리셋을 바꾼다. 두 번째 디렉터리는 그대로인데도 치울 파일이 없어진다.
         let mut target = pair.targets(|_| {}).remove(0);
-        let mut other = preset::built_ins().remove(1);
+        let mut other = preset::built_ins(crate::Language::Ko).remove(1);
         other.dedupe = None;
         other.classify = None;
         target.preset = Some(other);
@@ -2342,7 +2352,7 @@ mod tests {
         let cache = HashCache::in_memory();
         let job = Job::silent();
         let mut targets = pair.targets(|preset| {
-            *preset = preset::built_ins().remove(0);
+            *preset = preset::built_ins(crate::Language::Ko).remove(0);
         });
         for target in &mut targets {
             target.directory.include_subdirs = false;
@@ -2460,5 +2470,85 @@ mod tests {
 
         assert_eq!(plan.apply(unknown_group), Err(CoreError::InvalidEdit));
         assert_eq!(plan.cross, None);
+    }
+
+    /// 계획을 만든 뒤 언어 설정이 바뀌어도, 고치거나 프리셋을 바꿔 다시 계산한 결과는
+    /// 계획을 만들 때의 언어로 나온다. (FR-0008-14)
+    #[test]
+    fn a_plan_keeps_the_language_it_was_made_in() {
+        let sandbox = Sandbox::empty();
+        fs::write(sandbox.root.join("메모.txt"), "memo").unwrap();
+        fs::write(sandbox.root.join("README"), "readme").unwrap();
+        let sorting = |language: Language, name: &str| {
+            let mut preset = preset::built_ins(language).remove(0);
+            preset.id = name.into();
+            preset.dedupe = None;
+            let classify = preset.classify.as_mut().unwrap();
+            classify.rules = vec![ClassifyRule {
+                id: "r".into(),
+                conditions: vec![Condition::Size {
+                    min_bytes: Some(0),
+                    max_bytes: None,
+                }],
+                target: "{category}/{ext}".into(),
+            }];
+            preset
+        };
+        let target = |language: Language, preset: Preset| Target {
+            language,
+            directory: Directory {
+                id: "d1".into(),
+                path: sandbox.root.clone(),
+                alias: "d1".into(),
+                preset_id: Some(preset.id.clone()),
+                include_subdirs: false,
+            },
+            preset: Some(preset),
+        };
+        let folders = |plan: &Plan| {
+            let mut folders: Vec<String> = plan.directories[0]
+                .classify
+                .as_ref()
+                .unwrap()
+                .moves
+                .iter()
+                .map(|m| m.folder.clone())
+                .collect();
+            folders.sort();
+            folders
+        };
+        let cache = HashCache::in_memory();
+        let job = Job::silent();
+        let korean = ["기타/확장자 없음", "문서/txt"];
+
+        let first = target(Language::Ko, sorting(Language::Ko, "p1"));
+        let mut plan = plan::create(&[first], &cache, &job).unwrap();
+        assert_eq!(plan.language, Language::Ko);
+        assert_eq!(folders(&plan), korean);
+
+        // 고쳐서 다시 계산해도 그대로다.
+        let move_id = plan.directories[0].classify.as_ref().unwrap().moves[0]
+            .id
+            .clone();
+        for included in [false, true] {
+            plan.apply(PlanEdit::Move {
+                directory_id: "d1".into(),
+                move_id: move_id.clone(),
+                included,
+            })
+            .unwrap();
+        }
+        assert_eq!(folders(&plan), korean);
+
+        // 언어를 영어로 바꾼 뒤에 온 요청. 범주 이름은 프리셋에 든 대로, 대체 이름은 계획의 언어로.
+        let swapped = target(Language::En, sorting(Language::Ko, "p2"));
+        plan.swap_preset(&swapped, &cache, &job).unwrap();
+        assert_eq!(plan.language, Language::Ko);
+        assert_eq!(folders(&plan), korean);
+
+        // 새로 만든 계획은 새 언어를 따른다.
+        let fresh = target(Language::En, sorting(Language::En, "p3"));
+        let plan = plan::create(&[fresh], &cache, &job).unwrap();
+        assert_eq!(folders(&plan), ["Documents/txt", "Other/No extension"]);
     }
 }

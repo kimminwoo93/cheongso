@@ -7,15 +7,22 @@ import {
   formatDateTime,
   formatDuration,
 } from "./format";
-import { ko } from "./i18n/ko";
+import { strings } from "./i18n";
 
-const t = ko.clean;
+const t = strings.clean;
 
+/** 작업 이름. 읽을 때의 언어로 나온다. */
 export const taskTitle = {
-  dedupe: t.dedupeTitle,
-  versions: t.versionsTitle,
-  classify: t.classifyTitle,
-} as const;
+  get dedupe() {
+    return t.dedupeTitle;
+  },
+  get versions() {
+    return t.versionsTitle;
+  },
+  get classify() {
+    return t.classifyTitle;
+  },
+};
 
 export function totals(run: Run): RunSummary {
   return run.directories.reduce(
@@ -103,7 +110,7 @@ export function reportCsv(run: Run, entries: JournalEntry[]): string {
     rows.push([
       alias.get(entry.directoryId) ?? entry.directoryId,
       taskTitle[entry.task],
-      ko.history.actions[entry.action.kind],
+      strings.history.actions[entry.action.kind],
       label,
       reason,
       sourceOf(entry),
@@ -117,7 +124,7 @@ export function reportCsv(run: Run, entries: JournalEntry[]): string {
   );
 }
 
-/** `청소-리포트-20261204-1530.txt` 같은 파일 이름. */
+/** `청소-리포트-20261204-1530.txt` 같은 파일 이름. 언어를 따른다. (FR-0008-05) */
 export function reportFileName(run: Run, extension: "txt" | "csv"): string {
   const at = new Date(run.startedMs);
   const pad = (value: number) => String(value).padStart(2, "0");

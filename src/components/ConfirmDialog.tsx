@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ko } from "../i18n/ko";
+import { strings } from "../i18n";
 
 type Props = {
   title: string;
@@ -13,7 +13,7 @@ type Props = {
 export function ConfirmDialog({
   title,
   children,
-  confirmLabel = ko.common.confirm,
+  confirmLabel = strings.common.confirm,
   danger = false,
   onConfirm,
   onCancel,
@@ -33,7 +33,7 @@ export function ConfirmDialog({
         <div className="dialog-body">{children}</div>
         <div className="dialog-actions">
           <button type="button" onClick={onCancel} autoFocus>
-            {ko.common.cancel}
+            {strings.common.cancel}
           </button>
           <button
             type="button"

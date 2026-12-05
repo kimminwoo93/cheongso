@@ -4,11 +4,11 @@ import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import type { DirectoryView, Preset, PresetDefaults } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import { describeError, ko } from "../i18n/ko";
+import { describeError, strings } from "../i18n";
 import { CleanupFlow } from "./CleanupFlow";
 import { PresetForm } from "./PresetForm";
 
-const t = ko.presets;
+const t = strings.presets;
 
 type Pending =
   { kind: "discard"; then: () => void } | { kind: "delete"; preset: Preset };
@@ -183,7 +183,7 @@ export function PresetsPage({ onDirtyChange, onPreviewChange }: Props) {
             + {t.add}
           </button>
         </header>
-        {presets === null && <p className="muted">{ko.common.loading}</p>}
+        {presets === null && <p className="muted">{strings.common.loading}</p>}
         <ul className="preset-list">
           {presets?.map((preset) => (
             <li key={preset.id}>
@@ -253,7 +253,7 @@ export function PresetsPage({ onDirtyChange, onPreviewChange }: Props) {
                       setPending({ kind: "delete", preset: draft })
                     }
                   >
-                    {ko.common.delete}
+                    {strings.common.delete}
                   </button>
                 )}
               </div>
@@ -330,7 +330,7 @@ export function PresetsPage({ onDirtyChange, onPreviewChange }: Props) {
                   disabled={!dirty}
                   onClick={() => void save()}
                 >
-                  {ko.common.save}
+                  {strings.common.save}
                 </button>
               </footer>
             )}
@@ -354,7 +354,7 @@ export function PresetsPage({ onDirtyChange, onPreviewChange }: Props) {
       {pending?.kind === "delete" && (
         <ConfirmDialog
           title={t.deleteTitle(pending.preset.name)}
-          confirmLabel={ko.common.delete}
+          confirmLabel={strings.common.delete}
           danger
           onCancel={() => setPending(null)}
           onConfirm={() => {

@@ -3,12 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, KeyboardEvent } from "react";
 import * as api from "../api";
-import type { Settings } from "../api";
+import type { Language, Settings } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { formatCount } from "../format";
-import { describeError, ko } from "../i18n/ko";
+import { describeError, LANGUAGES, setLanguage, strings } from "../i18n";
 
-const t = ko.settings;
+const t = strings.settings;
 
 /** 코어가 받는 범위. src-tauri/crates/core/src/settings.rs */
 const DAYS = { min: 1, max: 3650 };
@@ -89,6 +89,8 @@ export function SettingsPage({ coreVersion }: Props) {
         if (latest.current !== next) return;
         latest.current = settings;
         setSaved(settings);
+        // 저장된 뒤에 화면의 언어를 바꾼다. 저장하지 못한 언어로 보이지 않게 한다.
+        setLanguage(settings.language);
         setNotice(t.saved);
       })
       .catch((e: unknown) => {
@@ -126,6 +128,11 @@ export function SettingsPage({ coreVersion }: Props) {
     save({ quickRun });
   }
 
+  /** 언어를 바꾼다. 바로 저장하고 적용한다. (FR-0008-03) */
+  function chooseLanguage(language: Language) {
+    save({ language });
+  }
+
   /** 버튼 하나의 동작을 하고 결과를 알린다. */
   function act<T>(action: Promise<T>, done: (result: T) => string | null) {
     setError(null);
@@ -155,6 +162,27 @@ export function SettingsPage({ coreVersion }: Props) {
           {notice}
         </p>
       )}
+
+      <section aria-label={t.languageTitle}>
+        <h2>{t.languageTitle}</h2>
+        <select
+          aria-label={t.languageTitle}
+          aria-describedby="language-help"
+          value={saved?.language ?? ""}
+          disabled={saved === null}
+          onChange={(event) => chooseLanguage(event.target.value as Language)}
+        >
+          {saved === null && <option value="" />}
+          {LANGUAGES.map((language) => (
+            <option key={language.id} value={language.id} lang={language.id}>
+              {language.name}
+            </option>
+          ))}
+        </select>
+        <p id="language-help" className="muted">
+          {t.languageHint}
+        </p>
+      </section>
 
       <section aria-label={t.runTitle}>
         <h2>{t.runTitle}</h2>

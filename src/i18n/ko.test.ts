@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { formatBytes, splitList } from "../format";
-import { describeError } from "./ko";
+import { describeError } from ".";
 
 test("코어 오류를 사용자 문구로 바꾼다", () => {
   expect(describeError({ code: "rejected", reason: "homeDirectory" })).toBe(

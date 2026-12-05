@@ -29,13 +29,14 @@ import type {
 } from "../api";
 import { isApiError } from "../api";
 import {
+  compareNames,
   formatBytes,
   formatCount,
   formatDate,
   formatDateTime,
   formatDuration,
 } from "../format";
-import { describeError, ko } from "../i18n/ko";
+import { describeError, strings } from "../i18n";
 import {
   describeProblem,
   reportCsv,
@@ -48,7 +49,7 @@ import {
 } from "../report";
 import { plainText } from "../plainText";
 
-const t = ko.clean;
+const t = strings.clean;
 
 /** 한 번에 그리는 그룹 수. 더 보기로 늘린다. */
 const GROUP_PAGE = 100;
@@ -1183,7 +1184,7 @@ function ClassifySection(props: {
       )}
       {shows &&
         [...folders.entries()]
-          .sort(([a], [b]) => a.localeCompare(b, "ko"))
+          .sort(([a], [b]) => compareNames(a, b))
           .map(([folder, moves]) => (
             <details key={folder} className="group" open>
               <summary className="group-title">
