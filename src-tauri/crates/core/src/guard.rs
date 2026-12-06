@@ -172,7 +172,7 @@ fn resolve(path: &Path) -> PathBuf {
 }
 
 /// Windows의 `\\?\C:\…` 형태를 일반 경로로 바꾼다. 다른 OS에서는 그대로다.
-fn simplify(path: PathBuf) -> PathBuf {
+pub(crate) fn simplify(path: PathBuf) -> PathBuf {
     if cfg!(windows) {
         let text = path.to_string_lossy();
         if let Some(rest) = text.strip_prefix(r"\\?\")
@@ -247,7 +247,7 @@ mod tests {
     /// 임시 디렉터리 안에 가짜 홈과 시스템 디렉터리를 둔 정책.
     fn sandbox() -> (TempDir, Policy) {
         let temp = TempDir::new().unwrap();
-        let root = fs::canonicalize(temp.path()).unwrap();
+        let root = root(&temp);
         for dir in [
             "home/me/Downloads",
             "home/me/Library/Caches",
@@ -265,8 +265,9 @@ mod tests {
         (temp, policy)
     }
 
+    /// 앱이 경로를 다루는 모양 그대로의 임시 디렉터리. Windows의 `\\?\` 접두어를 뗀다.
     fn root(temp: &TempDir) -> PathBuf {
-        fs::canonicalize(temp.path()).unwrap()
+        simplify(fs::canonicalize(temp.path()).unwrap())
     }
 
     #[test]

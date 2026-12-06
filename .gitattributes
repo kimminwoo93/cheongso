@@ -1,0 +1,2 @@
+# 어느 OS에서 받아도 줄바꿈을 LF로 둔다. Windows에서 포맷 검사가 깨지지 않게 한다.
+* text=auto eol=lf

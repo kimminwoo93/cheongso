@@ -359,15 +359,19 @@ mod tests {
     impl Sandbox {
         fn new() -> Self {
             let temp = TempDir::new().unwrap();
-            let root = fs::canonicalize(temp.path()).unwrap();
+            // 앱이 경로를 다루는 모양 그대로 둔다. Windows의 `\\?\` 접두어를 뗀다.
+            let root = crate::guard::simplify(fs::canonicalize(temp.path()).unwrap());
             for dir in ["home/Downloads/sub", "home/Desktop", "home/work", "System"] {
                 fs::create_dir_all(root.join(dir)).unwrap();
             }
             Self { _temp: temp, root }
         }
 
+        /// `relative`는 `/`로 적는다. 글자로 비교해도 맞도록 OS의 구분자로 잇는다.
         fn path(&self, relative: &str) -> PathBuf {
-            self.root.join(relative)
+            relative
+                .split('/')
+                .fold(self.root.clone(), |path, part| path.join(part))
         }
 
         fn open(&self) -> Library {

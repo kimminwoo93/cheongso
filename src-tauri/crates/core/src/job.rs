@@ -79,6 +79,7 @@ type Sink = Box<dyn Fn(Progress) + Send + Sync>;
 pub struct Job {
     cancelled: Arc<AtomicBool>,
     sink: Sink,
+    interval: Duration,
     last_report: Mutex<Option<Instant>>,
 }
 
@@ -87,7 +88,17 @@ impl Job {
         Self {
             cancelled,
             sink,
+            interval: REPORT_INTERVAL,
             last_report: Mutex::new(None),
+        }
+    }
+
+    /// 진행 보고를 하나도 버리지 않는 작업. 보고 횟수에 기대는 테스트가 기계 속도에 흔들리지 않게 한다.
+    #[cfg(test)]
+    pub fn unthrottled(cancelled: Arc<AtomicBool>, sink: Sink) -> Self {
+        Self {
+            interval: Duration::ZERO,
+            ..Self::new(cancelled, sink)
         }
     }
 
@@ -116,7 +127,7 @@ impl Job {
     /// 진행 상황을 알린다. 직전 보고 후 충분한 시간이 지나지 않았으면 버린다.
     pub fn report(&self, progress: Progress) {
         let mut last = self.last_report.lock().unwrap_or_else(|e| e.into_inner());
-        if last.is_some_and(|at| at.elapsed() < REPORT_INTERVAL) {
+        if last.is_some_and(|at| at.elapsed() < self.interval) {
             return;
         }
         *last = Some(Instant::now());

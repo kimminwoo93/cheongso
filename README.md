@@ -9,12 +9,12 @@
 
 ## 사전 요구사항
 
-| 도구                                | 버전                                              |
-| ----------------------------------- | ------------------------------------------------- |
-| Node.js                             | 24 이상 (`.nvmrc`)                                |
-| Rust ([rustup](https://rustup.rs/)) | `rust-toolchain.toml`에 고정된 버전이 자동 설치됨 |
-| macOS                               | Xcode Command Line Tools                          |
-| Windows                             | WebView2, MSVC 빌드 도구 (Windows 빌드는 미검증)  |
+| 도구                                | 버전                                                                  |
+| ----------------------------------- | --------------------------------------------------------------------- |
+| Node.js                             | 24 이상 (`.nvmrc`)                                                    |
+| Rust ([rustup](https://rustup.rs/)) | `rust-toolchain.toml`에 고정된 버전이 자동 설치됨                     |
+| macOS                               | Xcode Command Line Tools                                              |
+| Windows                             | WebView2, MSVC 빌드 도구 (빌드와 테스트는 CI에서 확인, 화면은 미확인) |
 
 `cargo`가 `PATH`에 있어야 합니다. rustup 설치 후 셸에서 `cargo -V`가 동작하는지 확인하세요.
 
