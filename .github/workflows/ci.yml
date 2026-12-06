@@ -1,9 +1,11 @@
-# push와 PR마다 macOS·Windows에서 린트·테스트·빌드를 돌린다. (FR-0001-07)
+# PR마다, 그리고 main에 들어올 때 macOS·Windows에서 린트·테스트·빌드를 돌린다. (FR-0001-07)
+#
+# develop의 push는 넣지 않는다. PR을 열면 같은 커밋에 두 번 돌기 때문이다.
 name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main]
   pull_request:
 
 permissions:
